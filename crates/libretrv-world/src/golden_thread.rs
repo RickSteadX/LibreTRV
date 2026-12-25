@@ -921,6 +921,7 @@ mod tests {
             count,
             tags: &[],
             looted: true,
+            rarity: None,
         };
         assert!(act(&mut me, bulbs(2)).is_empty());
         assert_eq!(act(&mut me, bulbs(1)), [id(3)]);

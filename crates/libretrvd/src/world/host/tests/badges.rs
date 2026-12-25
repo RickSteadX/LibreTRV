@@ -214,6 +214,76 @@ fn badge_tier_pays_once() {
     assert!(matches!(shown[..], [(_, true)]), "{shown:?}");
 }
 
+/// A tier that gives a mount beside its badge (100 dragon souls) pays the mastery of both, to the
+/// player and in the store.
+#[test]
+fn badge_and_its_mount_both_pay_mastery() {
+    use crate::world::content::{Catalog, PlayerBuilder, SYNTHETIC_MARK, StoreData};
+    use libretrv_content::tables::{BadgeGroup, BadgeTable, BadgeTier, Claim, Claims, Collectable};
+    use libretrv_content::tables::{Goal, ItemDef, MasteryTable, collection_type};
+
+    const GROUP: &str = "zq_dragon_badge";
+    const BADGE: &str = "collections/badge/zq_dragon_trovium";
+    let mount = format!("collections/mount/{SYNTHETIC_MARK}_2");
+    let rewards = [
+        ("badge", collection_type::BADGE, BADGE),
+        ("mount", collection_type::MOUNT, mount.as_str()),
+    ];
+    let claims = rewards.map(|(id, kind, key)| {
+        let claim = Claim {
+            kind: "claimcollectable".into(),
+            auto: true,
+            collectables: vec![Collectable {
+                kind,
+                key: key.into(),
+            }],
+            ..Claim::default()
+        };
+        (id.to_owned(), claim)
+    });
+    let group = BadgeGroup {
+        id: GROUP.into(),
+        tiers: vec![BadgeTier {
+            rank: 0,
+            rewards: rewards.map(|(id, ..)| id.to_owned()).to_vec(),
+            class: "metric".into(),
+            goal: Goal::None,
+        }],
+    };
+    let ids = rewards.map(|(id, ..)| (id.to_owned(), id.to_owned()));
+    let prefabs = [((GROUP.to_owned(), 0), BADGE.to_owned())];
+    let badges = BadgeTable::from_parts(vec![group], ids, prefabs);
+    let item = ItemDef {
+        badge: Some((GROUP.into(), 0)),
+        ..ItemDef::new(BADGE)
+    };
+    let players = PlayerBuilder::synthetic().with_owned_only(14, vec![BADGE.into()]);
+    let entry = Arc::new(HubEntry::synthetic_with(players.clone(), None).unwrap());
+    let mut f = heap_fixture_with(entry, vec![item], |content| {
+        content.claims = Claims::from_claims(claims);
+        content.badges = badges;
+        // The sources Badge's and Mount's points (the 103-457 track).
+        content.mastery = MasteryTable {
+            deltas: vec![0, 0, 1_000],
+            level_rewards: vec![Vec::new(); 3],
+            points: BTreeMap::from([(20, 20), (3, 50)]),
+            ..MasteryTable::default()
+        };
+    });
+    let content = f.host.registry().content();
+    let catalog = Catalog::load(class_page(), StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let alice = f.account("Alice");
+    let (_to_alice, _) = f.join(1, alice, 41);
+    f.host
+        .grant_badge(&mut f.store, Actor::server(), alice, (GROUP, 0))
+        .unwrap();
+    let member = &f.host.members[&SessionId(1)];
+    assert!(member.collected.holds(collection_type::MOUNT, &mount));
+    let stored = f.host.stored_mastery(&mut f.store, alice);
+    assert_eq!((member.mastery.total, stored.total), (70, 70));
+}
+
 /// The Friends Added badge pays once a friend is made and the friends' badges are due.
 #[test]
 fn new_friend_pays_badge() {

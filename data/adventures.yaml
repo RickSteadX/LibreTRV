@@ -11,9 +11,9 @@ adventurine: item/currency/adventurine_01
 boost_base: 100
 
 # The zone tags of an adventure's `zonetag` requirement that name a trvd biome by another word. Each
-# is named after the biome's display name, as the official zones' tags are
-# (data/adventure_worlds.yaml). Every other tag is matched against the biome's own name
-# (`highlands`, `tundra`, ...).
+# is named after the biome's display name, as the official zones' tags are. Every tag is also
+# matched against the biome's own name (`highlands`, `tundra`, ...) and the tags of the zone the
+# player stands in (data/adventure_worlds.yaml, data/adventure2).
 zone_aliases:
   Jurassic Jungle: dino
   Forbidden Spires: spires
@@ -42,7 +42,7 @@ refusals:
 # The objective types whose progress trvd sees, adventures' and the threads' steps alike, each with the hook that
 # moves it.
 progress:
-  itemacquired: {hook: "loot and credits that reach the bag (Act::Gained), a claim's and a purchase's items (WorldHost::items_acquired), a craft's results; a completion's claim counts toward the next step, which its state carries", src: "seen: expertise_fluxion_04 held at 3 of 10 dragon coins in the frame of expertise_fluxion_03's completion, whose claim pays 3; inferred loot, crafts and purchases"}
+  itemacquired: {hook: "loot and credits that reach the bag (Act::Gained), a claim's and a purchase's items, a craft's results (WorldHost::adventure_gained); a completion's claim counts toward the next step, which its state carries; gear alone where the step names a least rarity", src: "seen: expertise_fluxion_04 held at 3 of 10 dragon coins in the frame of expertise_fluxion_03's completion, whose claim pays 3; inferred loot, crafts and purchases"}
   itemLooted: {hook: "loot and credits that reach the bag (Act::Gained)", src: inferred}
   npckilled: {hook: "a mob's kill, its killer and the killer's tether group within the tether's reach (party credit); a Geode critter's death by its carer's tend or treasure, its carer's alone (`caves`; a subdue none)", src: "chosen here; seen in the Gabbro steps in tends' and treasure deaths' frames"}
   itemfished: {hook: "a catch", src: chosen here}
@@ -52,7 +52,7 @@ progress:
   equipped: {hook: "an equip of gear by the slot types it bound, a collectable chosen by its KCollectionType (Event::Equipped, Event::Chose)", src: "the step's f0 slot types, f1 collection types"}
   mounttype: {hook: "a mount summoned (Event::Mounted)", src: chosen here}
   itemconsumed: {hook: "a lockbox opened or a box used, by its prefab (Event::Consumed)", src: chosen here}
-  professionRank: {hook: "a craft's step that passed a profession's rank, at the rank now; the rank held at the hold (Event::ProfessionRank)", src: chosen here}
+  professionRank: {hook: "a craft's step that made a profession's item, at the skill now; the skill held at the hold (Event::ProfessionRank)", src: "f0 the skill: \"Reach 250 Skill in Gearcrafting\" counts 250"}
   cornerstoneClaimed: {hook: "a plot claimed (Event::CornerstoneClaimed)", src: chosen here}
   starterclass: {hook: "the tutorial picker's SetStarterClassSelected after its UnlockStarterClass (Event::StarterClassChosen)", src: chosen here}
   metric: {hook: "the player's counters (data/metrics.yaml)", src: "seen: f2 the counter at the accept"}

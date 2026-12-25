@@ -613,13 +613,6 @@ impl WorldHost {
         }
         if after.level > before.level {
             self.pay_mastery(store, account, track, after.level);
-            if track == Track::Trv {
-                let level = i64::from(after.level);
-                self.adventure_event(
-                    session,
-                    &libretrv_world::adventures::Event::Mastery { level },
-                );
-            }
         }
     }
 
@@ -723,7 +716,8 @@ impl WorldHost {
 
     /// `session`'s player's `track` mastery went from `before` to `after` by `told`, each grant
     /// told with its source: its member and stats keep it and the clients are told.
-    /// The TRV and Geode tracks score their boards; only the TRV track opens the Marketplace.
+    /// The TRV and Geode tracks score their boards; only the TRV track opens the Marketplace and
+    /// moves the `mastery` steps.
     pub(super) fn mastery_told(
         &mut self,
         session: SessionId,
@@ -787,6 +781,13 @@ impl WorldHost {
         }
         if after.level != before.level {
             info!(account = %account, ?track, "a player's mastery level changed");
+        }
+        if track == Track::Trv && after.level > before.level {
+            let level = i64::from(after.level);
+            self.adventure_event(
+                session,
+                &libretrv_world::adventures::Event::Mastery { level },
+            );
         }
     }
 

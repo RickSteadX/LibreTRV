@@ -386,6 +386,10 @@ impl WorldHost {
             let given = if self.past_carry_limit(store, account, &product.grants) {
                 Err(GiveError::NoRoom)
             } else {
+                // Before the commit that writes its row Claimed, as a waiting claim's is.
+                for key in keys {
+                    self.give_colour(store, account, key);
+                }
                 self.grant_inner(store, account, &product, Cost::Claim, marks, &writes)
             };
             match given {
@@ -497,6 +501,17 @@ impl WorldHost {
         (goods, doubled, left)
     }
 
+    /// The name colour the claim `key` gives, if any (a board's prize, `contests`), put on
+    /// `account`'s name: for the template's seconds, worn as a phone's mark is.
+    fn give_colour(&mut self, store: &mut Store, account: AccountId, key: &str) {
+        let claim = self.registry.content().claims.get(key);
+        let colour = claim.and_then(|claim| Some((claim.title_colour?, claim.expires_in)));
+        if let Some((colour, seconds)) = colour {
+            let hours = u32::try_from((seconds.saturating_add(3_599) / 3_600).max(1));
+            self.mark_name(store, account, colour, hours.unwrap_or(u32::MAX));
+        }
+    }
+
     /// Pays `account`'s waiting claim `row` for `cost` as of `now`, set Claimed in the commit that
     /// gives its goods, or alone when it gives nothing; its goods' update and what the Dragon Coin
     /// Boosts added.
@@ -510,15 +525,9 @@ impl WorldHost {
     ) -> Result<(Option<RawMessage>, Option<Doubled>), GiveError> {
         let refused = GiveError::Refused(PurchaseRefusal::NotAllowed);
         let product = self.claim_product(row).ok_or(refused)?;
-        // A name colour's (a board's prize, `contests`): given first, so that a claim set Claimed
-        // has always paid it; for the template's seconds, worn as a phone's mark is.
-        let colour = (row.template.as_ref())
-            .and_then(|key| self.registry.content().claims.get(key))
-            .and_then(|claim| Some((claim.title_colour?, claim.expires_in)));
-        if let Some((colour, seconds)) = colour {
-            let hours = u32::try_from((seconds.saturating_add(3_599) / 3_600).max(1));
-            let hours = hours.unwrap_or(u32::MAX);
-            self.mark_name(store, account, colour, hours);
+        // Given first, so that a claim set Claimed has always paid it.
+        if let Some(key) = &row.template {
+            self.give_colour(store, account, key);
         }
         let write = [ClaimWrite::Set {
             id: &row.id,

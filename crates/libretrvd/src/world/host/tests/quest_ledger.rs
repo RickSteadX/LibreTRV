@@ -91,6 +91,187 @@ fn completion_level_up_moves_step() {
     assert!(written.reached(STEP), "written with its change");
 }
 
+/// The steps of a skill and of the mastery level move by every way these rise: a craft's item, an
+/// admin's change, and, at the next join, what changed while the player was away. The skill step
+/// counts the skill itself, a set's part alike.
+#[test]
+fn skill_and_mastery_move_held_steps() {
+    use libretrv_content::tables::{MasteryTable, ProfessionTier, Professions, profession};
+    use libretrv_world::crafting::CraftProgress;
+    use libretrv_world::progress::{ProgressChange, Track};
+    const SKILL: &str = "expertise_gearcrafting_02_maxskill";
+    const BOTH: &str = "expertise_prestige_level_30";
+    const MASTERY: &str = "expertise_fluxion_01";
+    const RECIPE: &str = "recipe_gearcrafting_hat_00";
+    let mut content = pebbles();
+    let part = |kind: &str, count| Objective {
+        kind: kind.into(),
+        count,
+        targets: vec!["Gearcrafting".into()],
+        ..Objective::default()
+    };
+    let both = Objective {
+        kind: "objectivesetall".into(),
+        count: 1,
+        any: vec![
+            ("level".into(), part("classlevel", 30)),
+            ("skill".into(), part("professionRank", 250)),
+        ],
+        ..Objective::default()
+    };
+    let mut book = Arc::unwrap_or_clone(Arc::clone(&content.activities));
+    for (id, objective) in [
+        (SKILL, part("professionRank", 250)),
+        (BOTH, both),
+        (MASTERY, part("mastery", 5)),
+    ] {
+        let step = Activity {
+            id: id.into(),
+            category: 1,
+            objective,
+            ..Activity::default()
+        };
+        book.by_id.insert(id.into(), step);
+    }
+    content.activities = Arc::new(book);
+    let gear = usize::try_from(profession::GEARCRAFTING).unwrap();
+    let mut tiers = vec![Vec::new(); gear + 1];
+    tiers[gear] = vec![ProfessionTier {
+        recipes: vec![RECIPE.into()],
+        ..ProfessionTier::default()
+    }];
+    content.professions = Professions::from_tiers(tiers);
+    content.mastery = MasteryTable {
+        deltas: vec![0, 0, 10, 10, 10, 10],
+        level_rewards: vec![Vec::new(); 6],
+        ..MasteryTable::default()
+    };
+    let (mut f, alice) = uncatalogued(content);
+    let (session, admin) = (SessionId(1), Actor::Admin { uid: 1, pid: 1 });
+    f.join(1, alice, 41);
+    for id in [SKILL, BOTH, MASTERY] {
+        let taken = (f.host).accept_adventure(&mut f.store, session, id, (0, true));
+        assert_eq!(taken, Ok(()));
+    }
+    let progress = |f: &Fixture| {
+        let record = f.host.quest_record(session).unwrap();
+        let part = record.get(BOTH).unwrap().parts.get("skill").copied();
+        let of = |id| record.get(id).unwrap().progress;
+        (of(SKILL), part.unwrap_or(0), of(MASTERY))
+    };
+    assert_eq!(progress(&f), (0, 0, 1));
+    let skill = |f: &mut Fixture, skill| {
+        let set = (profession::GEARCRAFTING, skill);
+        f.host
+            .set_crafting_skill(&mut f.store, admin, alice, set)
+            .unwrap();
+    };
+    let mastery = |f: &mut Fixture, level| {
+        let (what, to) = (("mastery.set", Track::Trv), ProgressChange::SetLevel(level));
+        f.host
+            .change_mastery(&mut f.store, admin, what, alice, to)
+            .unwrap();
+    };
+    skill(&mut f, 60);
+    mastery(&mut f, 2);
+    assert_eq!(progress(&f), (60, 60, 2), "changed while it plays");
+    f.host.leave(&mut f.store, session);
+    skill(&mut f, 249);
+    mastery(&mut f, 5);
+    f.join(1, alice, 41);
+    assert_eq!(progress(&f), (249, 249, 5), "changed while it was away");
+    let mut skills = [0; libretrv_world::crafting::PROFESSIONS];
+    skills[gear] = 250;
+    let made = CraftProgress {
+        recipe: RECIPE.into(),
+        made: 1,
+        count: 1,
+        done: 1,
+        skills: Some(skills),
+        histories: BTreeMap::new(),
+        tiers: Vec::new(),
+        all_time: None,
+        end: None,
+        station: None,
+    };
+    f.host.crafted_objectives(session, &made);
+    assert_eq!(progress(&f), (250, 250, 5), "an item made");
+    f.host.follow_adventures(&mut f.store);
+    let record = f.host.quest_record(session).unwrap();
+    assert!(record.reached(SKILL) && record.reached(MASTERY));
+    assert!(!record.reached(BOTH), "its class level lacks");
+}
+
+/// "Get a Shadow (Or Better!) Item" waits for gear of that rarity: neither the gem dust its
+/// thread's step before pays nor a Resplendent piece completes it.
+#[test]
+fn shadow_step_waits_for_shadow_gear() {
+    use libretrv_content::tables::{Gear, ItemCatalog, ItemDef, item_rarity};
+    use libretrv_world::ItemStack;
+    use libretrv_world::inventory::{GearData, ItemData};
+    const STEP: &str = "expertise_gems_39";
+    const DUST: &str = "item/crafting/gemdust_red";
+    const FACE: &str = "equipment/zq_face";
+    let content = pebbles();
+    let mut items = content.items.items.clone();
+    items.push(ItemDef {
+        category: "Crafting".into(),
+        stackable: true,
+        rarity: item_rarity::SHADOW1,
+        ..ItemDef::new(DUST)
+    });
+    let gear = Gear {
+        level_requirement: 0,
+        upgrades: 0,
+        level: 0,
+        rolls: Vec::new(),
+        effects: String::new(),
+        bound: true,
+    };
+    items.push(ItemDef {
+        category: "Equipment".into(),
+        gear: Some(gear),
+        ..ItemDef::new(FACE)
+    });
+    let mut content = content.with_items(ItemCatalog::from_items(items));
+    let mut book = Arc::unwrap_or_clone(Arc::clone(&content.activities));
+    let step = Activity {
+        id: STEP.into(),
+        category: 1,
+        objective: Objective {
+            kind: "itemacquired".into(),
+            count: 1,
+            least_rarity: Some(item_rarity::SHADOW1),
+            ..Objective::default()
+        },
+        ..Activity::default()
+    };
+    book.by_id.insert(STEP.into(), step);
+    content.activities = Arc::new(book);
+    let (mut f, alice) = uncatalogued(content);
+    let session = SessionId(1);
+    f.join(1, alice, 41);
+    let taken = (f.host).accept_adventure(&mut f.store, session, STEP, (0, true));
+    assert_eq!(taken, Ok(()));
+    let face = |rarity| {
+        let gear = GearData {
+            rarity,
+            ..GearData::default()
+        };
+        ItemStack::new(FACE, 1).with_data(ItemData::Gear(gear))
+    };
+    let mut done_by = |stack| {
+        let (world, now) = (f.hub, Instant::now());
+        let given = (f.host.registry).credit_loot(world, session, vec![stack], now);
+        assert!(given.unwrap().left.is_empty());
+        f.host.think(&mut f.store, now);
+        f.host.quest_record(session).unwrap().reached(STEP)
+    };
+    assert!(!done_by(ItemStack::new(DUST, 500)));
+    assert!(!done_by(face(item_rarity::RESPLENDENT)));
+    assert!(done_by(face(item_rarity::RADIANT1)));
+}
+
 /// L4: a step that waits in memory is written by its 30 s checkpoint, so a host dropped without
 /// a leave keeps it. A leave that cannot write hands the record over with the account's seat.
 /// The seat goes back once the store thread wrote it.

@@ -1250,6 +1250,15 @@ fn activities_read_limits_and_givers() {
         (quest.objective.count, &quest.objective.zones[..]),
         (3, &["neon city".to_owned()][..])
     );
+    let shadow = activities.get("expertise_gems_39").unwrap();
+    let rated = (activities.by_id.values())
+        .flat_map(|a| std::iter::once(&a.objective).chain(a.objective.any.iter().map(|(_, o)| o)))
+        .filter(|objective| objective.least_rarity.is_some());
+    assert_eq!(rated.collect::<Vec<_>>(), [&shadow.objective]);
+    assert_eq!(
+        shadow.objective.least_rarity,
+        Some(tables::item_rarity::SHADOW1)
+    );
     let metric = activities.get("adv_geode_surface_dungeon_5star_2").unwrap();
     assert_eq!(
         (metric.objective.metric, metric.objective.count),

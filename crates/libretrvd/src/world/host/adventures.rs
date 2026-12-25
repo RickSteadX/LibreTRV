@@ -87,15 +87,6 @@ pub(super) fn delve_npc(instance: &Instance, entity: EntityId) -> Option<&str> {
     Some(mob.kind.as_str())
 }
 
-/// The world zones `instance` stands its player at `biome` in, as adventures' `zonetag`s name
-/// them (data/adventures.yaml `zone_aliases`): the biome's name, and a delve's world its kind's,
-/// `delve`, which `Delve Objective` names.
-fn zones(instance: Option<&Instance>, biome: Option<&'static str>) -> Vec<&'static str> {
-    let delve = instance.is_some_and(|instance| instance.world().kind == WorldKind::Delve);
-    let kind = delve.then_some(WorldKind::Delve.as_str());
-    biome.into_iter().chain(kind).collect()
-}
-
 /// The step updates of the adventures `moved` (ids with their progress) of `adventurer`, the own
 /// entity `own`'s. A one-shot met (an interaction, a window, a world) is told by its completion
 /// alone, at the next tick. No step goes before a golden-thread step's completion. A set's parts
@@ -586,22 +577,21 @@ impl WorldHost {
         self.adventure_event(session, &event);
     }
 
-    /// Items a claim, a purchase or a craft put in `session`'s player's bag (`wallet`,
-    /// `merchants`, `golden_thread`). They move its `itemacquired` objectives as loot does. The
-    /// 3 dragon coins of expertise_fluxion_03's claim counted toward the next step,
-    /// expertise_fluxion_04, in the completion's own frame. A completion's claim raises them in
-    /// its change, which applies them after it (`quest_ledger`).
-    pub(super) fn items_acquired(&mut self, session: SessionId, items: &[(String, u32)]) {
-        for (item, count) in items {
-            self.adventure_gained(session, item, *count, false);
-        }
-    }
-
-    /// The zones `session`'s player stands in ([`zones`]).
+    /// The zones `session`'s player stands in, as adventures' `zonetag`s name them: its zone's
+    /// biome (data/adventures.yaml `zone_aliases`) and tags, and a delve's world its kind's,
+    /// `delve`, which `Delve Objective` names.
     pub(super) fn zones_at(&self, session: SessionId) -> Vec<&'static str> {
-        let biome = self.registry.biome_of(session).map(|biome| biome.name());
+        let mut zones = Vec::new();
+        if let Some(zone) = self.registry.zone_under(session) {
+            zones.push(zone.biome.name());
+            zones.extend(&zone.tags);
+        }
         let world = self.registry.world_of(session);
-        zones(world.and_then(|world| self.registry.instance(world)), biome)
+        let world = world.and_then(|world| self.registry.instance(world));
+        if world.is_some_and(|instance| instance.world().kind == WorldKind::Delve) {
+            zones.push(WorldKind::Delve.as_str());
+        }
+        zones
     }
 
     /// The counter `metric` of `session`'s player now; 0 without its counters.
@@ -684,12 +674,16 @@ impl WorldHost {
         ))
     }
 
-    /// The items `session`'s player gained, as adventures see them: `prefab` with its tags, loot
-    /// when `looted`.
+    /// The items `session`'s player gained, as adventures see them: `prefab` with its tags and,
+    /// where it is gear, the best rarity among them; loot when `looted`. Those a claim, a purchase
+    /// or a craft put in its bag move its `itemacquired` objectives as loot does. The 3 dragon
+    /// coins of expertise_fluxion_03's claim counted toward the next step, expertise_fluxion_04,
+    /// in the completion's own frame. A completion's claim raises them in its change, which
+    /// applies them after it (`quest_ledger`).
     pub(super) fn adventure_gained(
         &mut self,
         session: SessionId,
-        prefab: &str,
+        (prefab, rarity): (&str, Option<i64>),
         count: u32,
         looted: bool,
     ) {
@@ -704,6 +698,7 @@ impl WorldHost {
             count: i64::from(count),
             tags: &tags,
             looted,
+            rarity,
         };
         self.adventure_event(session, &event);
     }

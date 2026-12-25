@@ -647,9 +647,12 @@ fn private_new_account_golden_thread() {
     w.enter("hub");
     w.interact("npc/hub/qubesly_scriptable_04");
 
-    // Ringcrafting's first rank, which every player holds, completes 18 at its hold. A ring a
-    // dungeon dropped, worn.
-    assert!(w.record().reached("golden_thread_18_professionRank"));
+    // A first ring, of the ore mined and the flux the steps paid. Then one a dungeon dropped, worn.
+    w.holds("golden_thread_18_professionRank");
+    w.craft(
+        "recipe_ring_uncommon_health",
+        "placeable/crafting/ringcrafting_interactive",
+    );
     w.holds("golden_thread_19_equipped");
     let ring = w.wearable(&[RING], false);
     w.given(&[(ring.as_str(), 1)]);

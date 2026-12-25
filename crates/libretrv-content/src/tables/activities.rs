@@ -81,6 +81,9 @@ pub struct Objective {
     pub place: Option<String>,
     /// A `quest`'s least zone level, its `zonelevel` requirement's.
     pub least_zone: Option<i64>,
+    /// An `itemacquired`'s least [`super::item_rarity`], its f9 above Common, which every other
+    /// one writes: Shadow1 for "Get a Shadow (Or Better!) Item" (`expertise_gems_39`).
+    pub least_rarity: Option<i64>,
     /// An `itemUpgrade`'s `KItemUpgradeType`s.
     pub upgrades: Vec<i64>,
     /// An `activeUI`'s window.
@@ -180,6 +183,10 @@ impl Objective {
                 .collect::<Vec<_>>()
         };
         match objective.kind_folded().as_str() {
+            "itemacquired" => {
+                let above = |least: &i64| *least > super::item_rarity::COMMON;
+                objective.least_rarity = int(section, 9).filter(above);
+            }
             "metric" => objective.metric = int(section, 0),
             "requestworld" => {
                 objective.world = section.str(0).map(str::to_owned);

@@ -2334,3 +2334,69 @@ fn agency_pays_lair_clear_experience() {
     }
     drain(&mut to_alice);
 }
+
+/// A biome's adventure counts in the zones of the Drowned World that carry its tag: Treasure
+/// Isles' in its isles, the Medieval Highlands' in its highlands and not in the isles.
+#[test]
+fn drowned_zones_count_for_biome_adventures() {
+    use libretrv_world::worlds::{Biome, WorldKey, ZoneLevel, adventure2::DROWNED};
+    const ISLES: &str = "adv_treasure_isles_short_dungeons_new";
+    const HIGHLANDS: &str = "adv_medieval_highlands_short_dungeons_new";
+    let mut content = content();
+    let mut book = Activities::clone(&content.activities);
+    let zoned: [(&str, &[&str]); 2] = [
+        (ISLES, &["treasure_isles_flood", "Treasure Isles"]),
+        (HIGHLANDS, &["highlands"]),
+    ];
+    for (id, zones) in zoned {
+        let adventure = Activity {
+            id: id.into(),
+            category: 2,
+            duration: 64_800.0,
+            objective: Objective {
+                kind: "quest".into(),
+                count: 15,
+                zones: zones.iter().map(|tag| (*tag).to_owned()).collect(),
+                ..Objective::default()
+            },
+            ..Activity::default()
+        };
+        book.by_id.insert(id.into(), adventure);
+    }
+    content.activities = Arc::new(book);
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (key, level) = (WorldKey::of(DROWNED).unwrap(), ZoneLevel::new(12).unwrap());
+    let made = f
+        .host
+        .serve_adventure2_world(&mut f.store, key, level, 1_000, 7);
+    f.hub = made.unwrap().world.id;
+    let alice = f.account("Alice");
+    let session = SessionId(1);
+    let (_to_alice, _) = f.join(1, alice, 41);
+    for id in [ISLES, HIGHLANDS] {
+        f.host
+            .accept_adventure(&mut f.store, session, id, (0, true))
+            .unwrap();
+    }
+    let ground = f.host.registry().instance(f.hub).unwrap();
+    let ground = ground.adventure_ground().unwrap();
+    let cells = (-40..=40).flat_map(|x| (-40..=40).map(move |z| [x * 100, z * 100]));
+    let cells: Vec<[i32; 2]> = cells.collect();
+    let mut ended_in = |biome: Biome| {
+        let zones = &ground.recipe().zones;
+        let of_biome = |&&[x, z]: &&[i32; 2]| {
+            (ground.zone_at(x, z)).is_some_and(|zone| zones[zone].biome == biome)
+        };
+        let [x, z] = *cells.iter().find(of_biome).expect("a zone of the biome");
+        f.moved(1, [x as f32 + 0.5, 200.0, z as f32 + 0.5]);
+        let ended = Event::Quest {
+            name: None,
+            zone: 12,
+        };
+        f.host.adventure_event(session, &ended);
+        let record = f.host.quest_record(session).unwrap();
+        [ISLES, HIGHLANDS].map(|id| record.get(id).unwrap().progress)
+    };
+    assert_eq!(ended_in(Biome::FloodIsles), [1, 0]);
+    assert_eq!(ended_in(Biome::FloodHighlands), [1, 1]);
+}

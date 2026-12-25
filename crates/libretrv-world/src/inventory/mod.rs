@@ -442,7 +442,8 @@ impl FromIterator<(ContainerKind, Container)> for Held {
 /// read at (`None` before the first report, which only reads). It has what it was told of the
 /// items that came since ([`Inventory::mark_looted`], [`Inventory::mark_unplayed`]). It has the
 /// items used on grant that it took in no slot since, to use ([`Inventory::add`],
-/// [`Inventory::divert_held`]). Last, how many of each of those came.
+/// [`Inventory::divert_held`]), and how many of each of those came. Last, the best rarity of the
+/// gear of each prefab added since.
 #[derive(Clone, Debug, Default)]
 struct Reported {
     at: Option<u64>,
@@ -451,6 +452,7 @@ struct Reported {
     unplayed: BTreeMap<String, u64>,
     used: Vec<ItemStack>,
     came: BTreeMap<String, u64>,
+    rarities: BTreeMap<String, i64>,
 }
 
 /// What reached or left a player's bag since its last report ([`Inventory::take_report`]). It
@@ -471,6 +473,8 @@ pub struct BagReport {
     /// in their order: each to use now (`ItemDef::used_on_grant`, [`Inventory::add`]). Those that
     /// reached it are in `moved` too, as came.
     pub used: Vec<ItemStack>,
+    /// The best rarity ([`crate::gear::effective_rarity`]) of the gear of each prefab added.
+    pub rarities: BTreeMap<String, i64>,
 }
 
 impl BagReport {
@@ -624,6 +628,7 @@ impl Inventory {
             self.reported.looted.clear();
             self.reported.unplayed.clear();
             self.reported.came.clear();
+            self.reported.rarities.clear();
             self.reported.counts = self.bag_counts();
             self.reported.at = Some(touched);
             return BagReport::default();
@@ -632,6 +637,7 @@ impl Inventory {
         let unplayed = std::mem::take(&mut self.reported.unplayed);
         let used = std::mem::take(&mut self.reported.used);
         let came = std::mem::take(&mut self.reported.came);
+        let rarities = std::mem::take(&mut self.reported.rarities);
         if at == touched && used.is_empty() {
             return BagReport::default();
         }
@@ -674,6 +680,7 @@ impl Inventory {
             looted,
             unplayed,
             used,
+            rarities,
         }
     }
 
@@ -1035,7 +1042,13 @@ impl Inventory {
             self.reported.used.push(used);
             return Ok(InventoryUpdate::default());
         }
-        self.put_anywhere(stack, items, ids, now)
+        let update = self.put_anywhere(stack, items, ids, now)?;
+        if def.gear.is_some() {
+            let rarity = crate::gear::effective_rarity(def, &stack.data);
+            let best = (self.reported.rarities.entry(def.path.clone())).or_insert(rarity);
+            *best = rarity.max(*best);
+        }
+        Ok(update)
     }
 
     /// [`Inventory::add`]'s put, the item used on grant or not.

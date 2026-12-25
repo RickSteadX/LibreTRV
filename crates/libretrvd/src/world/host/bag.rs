@@ -76,11 +76,12 @@ impl WorldHost {
                 let looted = looted.min(came - unplayed);
                 let given = came - unplayed - looted;
                 let count = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+                let rarity = report.rarities.get(prefab).copied();
                 if looted > 0 {
-                    self.adventure_gained(session, prefab, count(looted), true);
+                    self.adventure_gained(session, (prefab, rarity), count(looted), true);
                 }
                 if given > 0 {
-                    self.items_acquired(session, &[(prefab.clone(), count(given))]);
+                    self.adventure_gained(session, (prefab, rarity), count(given), false);
                 }
             }
         }

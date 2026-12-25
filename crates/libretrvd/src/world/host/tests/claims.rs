@@ -100,6 +100,50 @@ fn claim_over_carry_limit_waits() {
     assert_eq!(states, [CLAIMED, UNCLAIMED]);
 }
 
+/// A name colour's claim the install pays at once (a contest's prize) puts the colour on the name
+/// as it is written Claimed, for its template's seconds.
+#[test]
+fn a_name_colour_paid_at_once_is_held() {
+    use crate::world::content::{Catalog, Claiming, PlayerBuilder, StoreData};
+    use libretrv_content::tables::{Claim, Claims};
+    const PRIZE: &str = "club_leaderboard_title";
+    const WEEK_S: i64 = 7 * 86_400;
+    let prize = Claim {
+        kind: "ClaimTitleColor".into(),
+        title_colour: Some(2),
+        auto: true,
+        expires_in: WEEK_S,
+        ..Claim::default()
+    };
+    let mut content = Arc::unwrap_or_clone(tables::placeholder());
+    content.claims = Claims::from_claims([(PRIZE.to_owned(), prize)]);
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (content, players) = (f.host.registry().content(), PlayerBuilder::synthetic());
+    let catalog = Catalog::load(class_page(), StoreData::builtin(), content, &players);
+    f.host.set_catalog(Arc::new(catalog.unwrap()));
+    let alice = f.account("Alice");
+    let (_to_alice, _) = f.join(1, alice, 41);
+    let now = f.host.registry().wall_ms(Instant::now());
+    let mark = serde_json::json!({"1100": 1});
+    f.host
+        .give_claim(
+            &mut f.store,
+            alice,
+            &[PRIZE.to_owned()],
+            Claiming::Items,
+            &[("contests_paid", &mark)],
+        )
+        .unwrap();
+    let rows = f.store.claims().list(alice).unwrap();
+    let states: Vec<_> = rows.iter().map(|row| row.state).collect();
+    assert_eq!(states, [libretrv_store::claims::CLAIMED]);
+    let held = f.store.titles().colours(alice).unwrap();
+    let [(2, until)] = held[..] else {
+        panic!("not the prize's colour: {held:?}");
+    };
+    assert!((until - now - WEEK_S * 1_000).abs() < 60_000, "{until}");
+}
+
 /// The window lists at most 350 claims: the 351st gift's update adds it, removes the
 /// oldest and gives the map's count as 350.
 #[test]

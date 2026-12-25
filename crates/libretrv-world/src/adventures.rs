@@ -313,18 +313,16 @@ impl AdventuresData {
         row.map_or("", |row| row.line.as_str())
     }
 
-    /// Whether the requirement's zone tag `tag` names the biome `biome`
-    /// ([`crate::worlds::Biome::name`]), or `delve`, a delve's world (data/adventures.yaml
-    /// `zone_aliases`).
+    /// Whether the requirement's zone tag `tag` names `zone`: a zone's own tag, its biome's name
+    /// ([`crate::worlds::Biome::name`]) or `delve`, a delve's world, the last two also by another
+    /// word (data/adventures.yaml `zone_aliases`).
     #[must_use]
-    pub fn zone_names(&self, tag: &str, biome: &str) -> bool {
+    pub fn zone_names(&self, tag: &str, zone: &str) -> bool {
         let alias = self
             .zone_aliases
             .iter()
             .find(|(of, _)| of.eq_ignore_ascii_case(tag));
-        alias
-            .map_or(tag, |(_, to)| to.as_str())
-            .eq_ignore_ascii_case(biome)
+        tag.eq_ignore_ascii_case(zone) || alias.is_some_and(|(_, to)| to.eq_ignore_ascii_case(zone))
     }
 }
 
@@ -468,6 +466,8 @@ pub enum Event<'a> {
         tags: &'a [String],
         /// Whether it was loot: a drop or a chest's.
         looted: bool,
+        /// The best rarity among them where they are gear.
+        rarity: Option<i64>,
     },
     /// It landed a catch.
     Fished {
@@ -538,7 +538,8 @@ pub enum Event<'a> {
     ProfessionRank {
         /// The profession's name (`Ringcrafting`).
         profession: &'a str,
-        /// The rank now.
+        /// The rank now, its skill: `expertise_gearcrafting_02_maxskill` ("Reach 250 Skill in
+        /// Gearcrafting") counts 250.
         rank: i64,
     },
     /// It placed a block of this prefab: `blockplaced`, by its prefabs where it names some.
@@ -654,6 +655,7 @@ pub enum Raised {
         count: i64,
         tags: Vec<String>,
         looted: bool,
+        rarity: Option<i64>,
     },
     Fished {
         prefab: String,
@@ -770,11 +772,13 @@ impl From<&Event<'_>> for Raised {
                 count,
                 tags,
                 looted,
+                rarity,
             } => Self::Gained {
                 prefab: text(prefab),
                 count,
                 tags: list(tags),
                 looted,
+                rarity,
             },
             Event::Fished { prefab, tags } => Self::Fished {
                 prefab: text(prefab),
@@ -877,11 +881,13 @@ impl Raised {
                 count,
                 tags,
                 looted,
+                rarity,
             } => Event::Gained {
                 prefab,
                 count: *count,
                 tags,
                 looted: *looted,
+                rarity: *rarity,
             },
             Self::Fished { prefab, tags } => Event::Fished { prefab, tags },
             Self::Completed { id, category } => Event::Completed {
@@ -1055,9 +1061,9 @@ fn takes(objective: &Objective, prefab: &str, own: &[String]) -> bool {
         || own.iter().any(|tag| listed(tags, tag))
 }
 
-/// The progress `event` gives an objective of `progress` where the player stands in `zones` (the
-/// biome names); `None` when it does not move it. A `professionRank` reaches the rank sent; every
-/// other type adds.
+/// The progress `event` gives an objective of `progress` where the player stands in `zones` (its
+/// biome's name, its zone's tags); `None` when it does not move it. A `professionRank` reaches the
+/// rank sent; every other type adds.
 fn advanced(
     objective: &Objective,
     event: &Event<'_>,
@@ -1066,8 +1072,7 @@ fn advanced(
 ) -> Option<i64> {
     let data = AdventuresData::builtin();
     let zoned = objective.zones.is_empty()
-        || (objective.zones.iter())
-            .any(|tag| zones.iter().any(|biome| data.zone_names(tag, biome)));
+        || (objective.zones.iter()).any(|tag| zones.iter().any(|zone| data.zone_names(tag, zone)));
     if !zoned {
         return None;
     }
@@ -1088,16 +1093,21 @@ fn advanced(
                 prefab,
                 count,
                 tags,
+                rarity,
                 ..
             },
-        )
-        | (
+        ) if takes(objective, prefab, tags) => match objective.least_rarity {
+            Some(least) => i64::from(rarity.is_some_and(|rarity| rarity >= least)),
+            None => *count,
+        },
+        (
             "itemlooted",
             Event::Gained {
                 prefab,
                 count,
                 tags,
                 looted: true,
+                ..
             },
         ) if takes(objective, prefab, tags) => *count,
         ("itemfished", Event::Fished { prefab, tags }) => i64::from(takes(objective, prefab, tags)),
@@ -1376,6 +1386,25 @@ impl Adventurer {
         (held, before.is_some())
     }
 
+    /// Raises the progress of each it holds of a reached type (`REACHED`), a set's parts alike, to
+    /// the player's at `standing`: what changed it while the player was away raised no event.
+    pub fn catch_up(&mut self, book: &Activities, standing: Standing<'_>) {
+        let reached = |of: &Objective| REACHED.contains(&of.kind_folded().as_str());
+        for held in self.held.iter_mut().filter(|held| !held.done) {
+            let Some(objective) = book.get(&held.id).map(|activity| &activity.objective) else {
+                continue;
+            };
+            if reached(objective) {
+                held.progress = held.progress.max(start_of(objective, standing).0);
+            }
+            for (name, part) in objective.any.iter().filter(|(_, part)| reached(part)) {
+                let progress = held.parts.entry(name.clone()).or_default();
+                *progress = (*progress).max(start_of(part, standing).0);
+                held.progress = set_progress(objective, &held.parts);
+            }
+        }
+    }
+
     /// Whether the day's login crystal is due at `now`, which it marks given: the game day's first
     /// entry (its claim with the 24-hour adventure, `crate::used_on_grant`). False when
     /// the day had one.
@@ -1461,8 +1490,8 @@ impl Adventurer {
         Some(held)
     }
 
-    /// The active adventures `event` moves where the player stands in the biomes `zones`: their
-    /// ids, with their progress now.
+    /// The active adventures `event` moves where the player stands in `zones`: their ids, with
+    /// their progress now.
     pub fn progress(
         &mut self,
         book: &Activities,
@@ -1950,6 +1979,7 @@ mod tests {
             count: 4,
             tags: &[],
             looted,
+            rarity: None,
         };
         assert_eq!(moved(gained(false)), ["acquired 4"]);
         assert_eq!(moved(gained(true)), ["acquired 8", "looted 4"]);

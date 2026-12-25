@@ -149,7 +149,6 @@ pub(super) struct Standing {
     email: bool,
     /// The collectables it earned, each kind and key as a `collectionUnlock` names it.
     unlocks: Vec<(i64, String)>,
-    content: Arc<libretrv_world::WorldContent>,
 }
 
 /// The collectables of `collected`, each kind and key as a `collectionUnlock` names it (its prefab
@@ -167,7 +166,7 @@ fn unlocks_of(collected: &crate::world::content::Collected) -> Vec<(i64, String)
 }
 
 impl Standing {
-    /// A `metric`'s counter, a `professionRank`'s rank in the first profession it names, a
+    /// A `metric`'s counter, a `professionRank`'s skill in the first profession it names, a
     /// `statTotal`'s first stat, 0 for any other objective.
     pub(super) fn of(&self, objective: &Objective) -> i64 {
         match objective.kind_folded().as_str() {
@@ -184,12 +183,9 @@ impl Standing {
                 });
                 let skill = named.and_then(|value| {
                     let at = usize::try_from(value).ok()?;
-                    Some((value, self.skills?.get(at).copied()?))
+                    self.skills?.get(at).copied()
                 });
-                skill.map_or(0, |(value, skill)| {
-                    let level = self.content.professions.level(value, skill);
-                    i64::try_from(level).unwrap_or(i64::MAX)
-                })
+                skill.map_or(0, i64::from)
             }
             "stattotal" => {
                 let stat = objective
@@ -301,7 +297,6 @@ impl WorldHost {
             clubs: self.club_count(account),
             email: self.email_opt_in,
             unlocks: unlocks_of(&self.stored_collected(store, account)),
-            content: Arc::clone(self.registry.content()),
         }
     }
 
@@ -328,7 +323,6 @@ impl WorldHost {
             clubs: member.map_or(0, |member| self.club_count(member.account)),
             email: self.email_opt_in,
             unlocks: member.map_or_else(Vec::new, |member| unlocks_of(&member.collected)),
-            content: Arc::clone(self.registry.content()),
         }
     }
 
@@ -813,43 +807,39 @@ impl WorldHost {
     }
 
     /// The objectives `progress`, a step of `session`'s player's craft, moves: its recipe's
-    /// `craftingComplete` by the items made at its station's prefab, and each profession whose
-    /// ranks it passed, at its rank now.
+    /// `craftingComplete` by the items made at its station's prefab, and its profession's
+    /// `professionRank` by the skill now.
     pub(super) fn crafted_objectives(
         &mut self,
         session: SessionId,
         progress: &libretrv_world::crafting::CraftProgress,
     ) {
-        if progress.made > 0 {
-            let station = (progress.station)
-                .and_then(|station| self.station_prefab(session, station))
-                .unwrap_or_default();
-            let event = Event::Crafted {
-                recipe: &progress.recipe,
-                station: &station,
-                count: i64::from(progress.made),
-            };
-            self.adventure_event(session, &event);
-        }
-        let Some(skills) = progress.skills else {
+        if progress.made == 0 {
             return;
+        }
+        let station = (progress.station)
+            .and_then(|station| self.station_prefab(session, station))
+            .unwrap_or_default();
+        let event = Event::Crafted {
+            recipe: &progress.recipe,
+            station: &station,
+            count: i64::from(progress.made),
         };
-        let content = Arc::clone(self.registry.content());
-        let mut passed = progress.tiers.clone();
-        passed.dedup();
-        for of in passed {
-            let skill = usize::try_from(of)
-                .ok()
-                .and_then(|at| skills.get(at).copied());
-            let (Some(skill), Some(name)) = (skill, profession::name(of)) else {
-                continue;
-            };
-            let rank = i64::try_from(content.professions.level(of, skill)).unwrap_or(i64::MAX);
-            let event = Event::ProfessionRank {
-                profession: name,
-                rank,
-            };
-            self.adventure_event(session, &event);
+        self.adventure_event(session, &event);
+        let professions = &self.registry.content().professions;
+        let of = professions.of(&progress.recipe).map(|(of, _)| of);
+        if let Some((of, skills)) = of.zip(progress.skills) {
+            self.skill_reached(session, of, &skills);
+        }
+    }
+
+    /// `session`'s player's skill in the profession `of` changed, its skills now `skills`: its
+    /// `professionRank` steps move to it.
+    pub(super) fn skill_reached(&mut self, session: SessionId, of: i64, skills: &[u32]) {
+        let skill = usize::try_from(of).ok().and_then(|at| skills.get(at));
+        if let (Some(&skill), Some(profession)) = (skill, profession::name(of)) {
+            let rank = i64::from(skill);
+            self.adventure_event(session, &Event::ProfessionRank { profession, rank });
         }
     }
 

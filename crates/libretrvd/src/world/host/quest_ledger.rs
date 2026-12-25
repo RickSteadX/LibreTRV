@@ -737,8 +737,8 @@ impl WorldHost {
     /// `session`'s player's record at its join: the one a leave here could not write, else the
     /// store's. Its day is rolled, and the ended ones and those done before are gone. The threads
     /// it lacks are given, and each thread is repaired at its standing now. The cyclic ones are
-    /// held, the tracker is off a hidden step, and the event gates are put. It is written when
-    /// that changed it.
+    /// held, what it reached while away counts, the tracker is off a hidden step, and the event
+    /// gates are put. It is written when that changed it.
     pub(super) fn quests_at_join(&mut self, store: &mut Store, session: SessionId) {
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return;
@@ -764,6 +764,7 @@ impl WorldHost {
             info!(%account, "a player's threads repaired at its join");
         }
         self.cycles_at_join(&mut record, now, &standing);
+        record.catch_up(&book, &standing);
         record.untrack_hidden(&book, data);
         record.set_gates(&self.event_gates(), now);
         changed |= record != read;

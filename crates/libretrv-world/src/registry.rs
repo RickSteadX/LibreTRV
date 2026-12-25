@@ -1600,10 +1600,15 @@ impl Registry {
     /// elsewhere (the hub, a club world, a cornerstone's).
     #[must_use]
     pub fn biome_of(&self, session: SessionId) -> Option<crate::worlds::Biome> {
+        self.zone_under(session).map(|zone| zone.biome)
+    }
+
+    /// The zone of the adventure ground where `session`'s player is; `None` elsewhere.
+    #[must_use]
+    pub fn zone_under(&self, session: SessionId) -> Option<&crate::worlds::ZoneRecipe> {
         let instance = self.instance(self.world_of(session)?)?;
         let at = instance.player_state(session)?.position;
-        let zone = instance.sim.zone_at([at.x, at.y, at.z])?;
-        Some(zone.biome)
+        instance.sim.zone_at([at.x, at.y, at.z])
     }
 
     /// The trade ends that a removal of a post or a player made since the last call: a leave, a

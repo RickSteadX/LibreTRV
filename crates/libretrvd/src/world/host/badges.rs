@@ -281,7 +281,7 @@ impl WorldHost {
         let content = Arc::clone(self.registry.content());
         let table = &content.badges;
         let member = session.and_then(|session| self.members.get(&session));
-        let (entity, before) = match member {
+        let (entity, mut before) = match member {
             Some(member) => (member.entity.0, member.mastery),
             None => (0, self.stored_mastery(store, account)),
         };
@@ -304,7 +304,7 @@ impl WorldHost {
             (content.mastery).for_collectable(collection_type::BADGE, prefab, false, by, slowdown)
         });
         let points = grant.as_ref().map_or(0, |grant| grant.points);
-        let (after, gained, mastery) = self.mastery_gain(before, points);
+        let (mut after, gained, mastery) = self.mastery_gain(before, points);
         let mut marked = paid.clone();
         marked.insert(group.to_owned(), tier.rank);
         let badges = serde_json::to_value(&marked).unwrap_or_default();
@@ -327,6 +327,16 @@ impl WorldHost {
             Ok(gave) => {
                 self.tell_gave(account, gave);
                 if let Some(session) = session.filter(|_| gained > 0) {
+                    // What the tier gave beside its badge (an ally, a mount) paid its own mastery
+                    // over the mark: the badge's counts from there.
+                    let now = self.members.get(&session).map(|member| member.mastery);
+                    if let Some(now) = now.filter(|now| *now != before) {
+                        let (sum, _, stored) = self.mastery_gain(now, points);
+                        if let Err(error) = self.store_extra(store, account, MASTERY_KEY, &stored) {
+                            warn!(account = %account, %error, "a badge's mastery not stored");
+                        }
+                        (before, after) = (now, sum);
+                    }
                     let track = libretrv_world::progress::Track::Trv;
                     self.mastery_told(session, track, (before, after), &[]);
                 }

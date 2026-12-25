@@ -300,6 +300,7 @@ impl WorldHost {
                 Ok(update) => self.deliver_frame(session, vec![update], Delivery::Reliable),
                 Err(error) => error!(%error, "a skill's update could not be built"),
             }
+            self.skill_reached(session, profession, &crafting.skills());
         }
         let note = format!("profession {profession} skill {skill}");
         super::progress::audit_progress(store, actor, "crafting.skill", account, &note);
