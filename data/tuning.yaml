@@ -259,7 +259,7 @@ gardening:
 
 # The walks brains ask of the terrain (libretrv_world::walks).
 walks:
-  pops_per_tick: 2048         # most A* pops a world's walks take a tick, a walk past them waiting for the next, where the longest waiting go first, about 3.3 ms of a 40 ms tick at about 1.6 us a pop
+  pops_per_tick: 2048         # most A* pops a world's walks take a tick, a walk past them waiting for the next, where the longest waiting go first, about 0.8 ms of a 40 ms tick at about 0.4 us a pop
 
 # The flask (libretrv_world::flask): a vial's use, by Q or by its own trigger (the Death-Defying Vial's at a death
 # save), waits this many seconds before the next, shown on Q; the official value beside each. While a row is set,

@@ -458,7 +458,7 @@ fn residents_over(
         for event in to(&t.registry.tick(start + spawn_check * check), 1) {
             match event {
                 WorldEvent::MobSpawned(view) if all_kinds().contains(view.kind.as_str()) => {
-                    born.push(view);
+                    born.push(*view);
                 }
                 WorldEvent::MobRemoved { mob, .. }
                     if watched.iter().any(|view| view.entity == mob) =>
@@ -750,7 +750,7 @@ fn cave_player_wakes_surface_residents() {
                 .into_iter()
                 .filter_map(|event| match event {
                     WorldEvent::MobSpawned(view) if all_kinds().contains(view.kind.as_str()) => {
-                        Some(view)
+                        Some(*view)
                     }
                     _ => None,
                 }),

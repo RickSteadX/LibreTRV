@@ -93,7 +93,7 @@ fn stands_its_row(
     let prefab = |view: &MobView| data.named(&view.kind).unwrap().prefab.clone();
     let born: Vec<&MobView> = (woke.iter())
         .filter_map(|event| match event {
-            WorldEvent::MobSpawned(view) => Some(view),
+            WorldEvent::MobSpawned(view) => Some(&**view),
             _ => None,
         })
         .collect();
@@ -400,7 +400,7 @@ fn swarm_caps_live_then_boss() {
     let start = Instant::now();
     let woke = to(&t.registry.tick(start + Duration::from_secs(1)), 1);
     let shown = woke.iter().find_map(|event| match event {
-        WorldEvent::KillQuestShown(shown) => Some(shown.clone()),
+        WorldEvent::KillQuestShown(shown) => Some((**shown).clone()),
         _ => None,
     });
     let shown = shown.expect("its controller's quest");
@@ -428,7 +428,7 @@ fn swarm_caps_live_then_boss() {
     let born_in = |told: &[WorldEvent]| -> Vec<MobView> {
         let born = told.iter().filter_map(|event| match event {
             WorldEvent::MobSpawned(view) if data.named(&view.kind).unwrap().prefab == pirate => {
-                Some(view.clone())
+                Some((**view).clone())
             }
             _ => None,
         });
@@ -594,7 +594,9 @@ fn felled_in_one_frame(
     let mut now = Instant::now() + Duration::from_secs(1);
     let woke = to(&t.registry.tick(now), 1);
     let quest = woke.iter().find_map(|event| match event {
-        WorldEvent::KillQuestShown(quest) if quest.role == QuestRole::Boss => Some(quest.clone()),
+        WorldEvent::KillQuestShown(quest) if quest.role == QuestRole::Boss => {
+            Some((**quest).clone())
+        }
         _ => None,
     });
     let quest = quest.expect("its boss quest");

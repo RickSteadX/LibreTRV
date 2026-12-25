@@ -652,19 +652,10 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    /// Returns the radius of a ball around its feet that holds its body ([`sweep`]'s broad phase),
-    /// from its capsules' ends and radii and its box's corners. `None` without a body.
+    /// Returns the radius of a ball around its feet that holds its body ([`Body::reach`]); `None`
+    /// without a body.
     pub(crate) fn reach(&self) -> Option<f32> {
-        let body = self.body.as_ref()?;
-        let cores = self.cores().map(|core| {
-            let ends = distance(self.feet, core.from).max(distance(self.feet, core.to));
-            ends + core.radius
-        });
-        let boxed = body.aabb().map(|aabb| {
-            let [x, y, z] = aabb.half;
-            distance([0.0; 3], [x, 2.0 * y, z])
-        });
-        Some(cores.chain(boxed).fold(0.0, f32::max))
+        Some(self.body.as_ref()?.reach(self.yaw, self.scale))
     }
 
     /// Returns its body's capsules at its current position ([`Body::cores`]); none without a body.
@@ -778,41 +769,59 @@ impl Sim {
         left: [Option<EntityId>; 2],
         now: Instant,
     ) -> Vec<Target> {
+        let side = self.side_of(caster, mob);
+        self.standing(left, side.0, now)
+            .map(|(entity, feet)| self.target_as(entity, feet, side, now))
+            .collect()
+    }
+
+    /// The root of `caster`'s chain, and whether the chain is a mob's: `mob`, or its root is one.
+    pub(crate) fn side_of(&self, caster: EntityId, mob: bool) -> (EntityId, bool) {
         let root = root_of(&self.ents, caster);
-        let side = (root, mob || self.ents.brain.contains_key(&root));
-        let other = |id: EntityId| !left.contains(&Some(id));
-        let target = |entity: EntityId, feet: [f32; 3]| self.target_as(entity, feet, side, now);
+        (root, mob || self.ents.brain.contains_key(&root))
+    }
+
+    /// The live entities but `left` that the chain rooted at `root` may take, with where each
+    /// stands at `now`, in [`Sim::targets`]' order.
+    pub(crate) fn standing(
+        &self,
+        left: [Option<EntityId>; 2],
+        root: EntityId,
+        now: Instant,
+    ) -> impl Iterator<Item = (EntityId, [f32; 3])> + '_ {
+        let other = move |id: EntityId| !left.contains(&Some(id));
         let mobs = self
             .ents
             .brain
             .iter()
-            .filter(|&(&id, _)| !self.ents.dead(id) && other(id))
-            .map(|(&id, mind)| target(id, mind.ai.position(now)));
+            .filter(move |&(&id, _)| !self.ents.dead(id) && other(id))
+            .map(move |(&id, mind)| (id, mind.ai.position(now)));
         let players = self
             .players
             .values()
-            .filter(|player| player.in_play() && other(player.entity))
-            .map(|player| target(player.entity, player.position.to_array()));
+            .filter(move |player| player.in_play() && other(player.entity))
+            .map(|player| (player.entity, player.position.to_array()));
+        let placed = |&id: &EntityId| Some((id, self.ents.place.get(&id)?.at));
         let minions = self
             .ents
             .minion
             .keys()
-            .filter(|&&id| !self.ents.dead(id) && other(id))
-            .filter_map(|&id| Some(target(id, self.ents.place.get(&id)?.at)));
+            .filter(move |&&id| !self.ents.dead(id) && other(id))
+            .filter_map(placed);
         // A prop and a fuse on the mob side are no one's friends: listed for a player's chain
         // alone.
         let player_chain = self.ents.session.contains_key(&root);
         let sided = (self.ents.sided.keys())
-            .filter(|&&id| player_chain && !self.ents.dead(id) && other(id))
-            .filter_map(|&id| Some(target(id, self.ents.place.get(&id)?.at)));
+            .filter(move |&&id| player_chain && !self.ents.dead(id) && other(id))
+            .filter_map(placed);
         let props = self
             .ents
             .prop
             .keys()
-            .filter(|&&id| player_chain && self.takes_hits(id))
-            .filter_map(|&id| Some(target(id, self.ents.place.get(&id)?.at)));
+            .filter(move |&&id| player_chain && self.takes_hits(id))
+            .filter_map(placed);
         let things = sided.chain(props);
-        mobs.chain(players).chain(minions).chain(things).collect()
+        mobs.chain(players).chain(minions).chain(things)
     }
 
     /// Whether `id` is a live body or fuse ([`Prefab::is_body`]): an ability entity born with
@@ -865,7 +874,7 @@ impl Sim {
     }
 
     /// [`Sim::target`] of the chain rooted at `root`, a mob's when `mob`.
-    fn target_as(
+    pub(crate) fn target_as(
         &self,
         entity: EntityId,
         feet: [f32; 3],
@@ -1355,15 +1364,13 @@ impl Sim {
 
     /// The ability entities' part of the tick at `now`, over `blocks`: one pass over
     /// the cast entities (the owner store, which holds no mob) there were before it, in id order
-    /// (rule 1 of `entities.rs`).
-    pub(crate) fn flights(&mut self, blocks: &Blocks, now: Instant) -> Vec<Outgoing> {
+    /// (rule 1 of `entities.rs`). What it tells goes after `events`.
+    pub(crate) fn flights(&mut self, blocks: &Blocks, now: Instant, events: &mut Vec<Outgoing>) {
         let ids: Vec<EntityId> = self.ents.owner.keys().copied().collect();
         let taunts = self.walker_taunts();
-        let mut events = Vec::new();
         for id in ids {
             events.extend(self.step(blocks, (id, &taunts), now));
         }
-        events
     }
 
     /// One entity's part of the tick, by what it has: nothing for one born at this
@@ -1472,8 +1479,17 @@ impl Sim {
                 }
         };
         let mut targets: Vec<Target> = if flight.hits_bodies() {
-            let targets = self.chain_targets(caster, cast, now);
-            targets.into_iter().filter(hits).collect()
+            // Those too far for its steps to meet are left out before their bodies are posed.
+            let ball = flight.ball(elapsed + crate::mobs::TICK.as_secs_f32());
+            let side = self.side_of(caster, cast);
+            self.standing([Some(caster), Some(side.0)], side.0, now)
+                .filter(|&(entity, feet)| {
+                    let near = |body: &Body| ball.is_none_or(|ball| body.may_meet(feet, ball));
+                    ents.body.get(&entity).is_some_and(near)
+                })
+                .map(|(entity, feet)| self.target_as(entity, feet, side, now))
+                .filter(hits)
+                .collect()
         } else {
             Vec::new()
         };
@@ -2585,11 +2601,11 @@ impl Sim {
                 mask: spawn.mask.filter(|&mask| mask != SHOT_MASK),
                 start: now,
                 aim: spawn.aim,
-                returner: self.ents.projectile.get(&id).and_then(ReturnerSpawn::of),
+                returner: (self.ents.projectile.get(&id).and_then(ReturnerSpawn::of)).map(Box::new),
                 flies,
                 unpredicted: spawn.unpredicted,
             },
-            None => WorldEvent::AbilityEntitySpawned(AbilityEntityView {
+            None => WorldEvent::AbilityEntitySpawned(Box::new(AbilityEntityView {
                 entity: id,
                 prefab: prefab.path.clone(),
                 position: spawn.position,
@@ -2611,7 +2627,7 @@ impl Sim {
                 health: sheet.map(|sheet| f64::from(sheet[2])),
                 effects: self.held_from_birth(id),
                 fishing: spawn.fishing,
-            }),
+            })),
         };
         debug!(entity = %id, prefab = %prefab.path, "ability entity spawned");
         self.keep_birth(id, &event);

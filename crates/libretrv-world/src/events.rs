@@ -200,7 +200,8 @@ pub struct PlayerView {
     pub moved_at: Option<std::time::Instant>,
 }
 
-/// A replication event.
+/// A replication event. One goes to each player it is for, through every list on its way out, so
+/// its large variants are boxed.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum WorldEvent {
@@ -336,14 +337,14 @@ pub enum WorldEvent {
         /// `None` for another prop.
         quest: Option<EntityId>,
         /// A vault's lock ([`crate::locks`]); `None` for another prop.
-        lock: Option<crate::locks::Lock>,
+        lock: Option<Box<crate::locks::Lock>>,
     },
     /// A vault's lock changed ([`crate::locks`]): a member is shown opening it, through, or no
     /// longer opening it.
     LockChanged {
         vault: EntityId,
         /// Its lock now.
-        lock: crate::locks::Lock,
+        lock: Box<crate::locks::Lock>,
     },
     /// A vault's loot item came into being for the member who opened it ([`crate::locks`]), its
     /// tags' loot dropped beside it.
@@ -459,11 +460,11 @@ pub enum WorldEvent {
     },
     /// A dungeon boss's quest is there for the recipient ([`crate::kill_quests`]): at its dungeon's
     /// waking, or in its current state for a player who arrives later.
-    KillQuestShown(crate::kill_quests::KillQuest),
+    KillQuestShown(Box<crate::kill_quests::KillQuest>),
     /// A dungeon boss's quest ended with its boss's death ([`crate::kill_quests`]), in its current
     /// state: its rewards granted at `granted`, where its chest came.
     KillQuestEnded {
-        quest: crate::kill_quests::KillQuest,
+        quest: Box<crate::kill_quests::KillQuest>,
         /// Where its rewards are granted.
         granted: [f32; 3],
     },
@@ -499,7 +500,7 @@ pub enum WorldEvent {
         position: [f32; 3],
     },
     /// A mob came into being, as it was born: at its birth, or for a player who comes later.
-    MobSpawned(MobView),
+    MobSpawned(Box<MobView>),
     /// The mob may act now: trvd sends its activation.
     MobActivated {
         mob: EntityId,
@@ -1002,7 +1003,7 @@ pub enum WorldEvent {
     },
     /// Loot fell as a cube that collects itself ([`crate::loot::LootCube`]): it appears holding its
     /// item and flies to its owner at once.
-    LootCollected(crate::loot::LootCube),
+    LootCollected(Box<crate::loot::LootCube>),
     /// A community chest's slots changed ([`crate::chests`]): its entity and the change.
     ChestChanged {
         /// The chest's entity.
@@ -1060,7 +1061,7 @@ pub enum WorldEvent {
     /// Loot fell as a cube that waits for its owner's `Loot` ([`crate::loot::LootCube`], with
     /// `collects_itself` false), or as a drop that the server picks up ([`crate::effects`]). It
     /// appears tossed up, holding its item, and stays.
-    LootSpawned(crate::loot::LootCube),
+    LootSpawned(Box<crate::loot::LootCube>),
     /// A waiting cube was looted or a drop's picked up: it flies to `collector` over `flight`
     /// seconds, then goes ([`WorldEvent::LootGone`]).
     LootPickedUp {
@@ -1177,7 +1178,7 @@ pub enum WorldEvent {
         /// The box's prefab path.
         path: String,
         /// The ring's cube.
-        cube: crate::loot::LootCube,
+        cube: Box<crate::loot::LootCube>,
         /// The slots it changed.
         update: InventoryUpdate,
     },
@@ -1218,7 +1219,7 @@ pub enum WorldEvent {
         /// The player entity.
         player: EntityId,
         /// The item made, and the item's id.
-        preview: Option<(crate::inventory::Item, EntityId)>,
+        preview: Option<Box<(crate::inventory::Item, EntityId)>>,
     },
     /// A player's stats changed ([`crate::stats`]): the keys of its modifier map that went, the
     /// entries that came and the context when it changed, for its stats component's delta.
@@ -1563,7 +1564,7 @@ pub enum WorldEvent {
         /// (`SetAimDirection`, `FUN_14065a870`).
         aim: Option<(u64, [f32; 3])>,
         /// A 0x22A's spawn's own; `None` for a 0xAE.
-        returner: Option<crate::ability_entities::ReturnerSpawn>,
+        returner: Option<Box<crate::ability_entities::ReturnerSpawn>>,
         /// Whether it flies; one that does not, a blast leap's explosion, spawns with 0x2E f0 and
         /// 0x0C alone beside 0x28.
         flies: bool,
@@ -1578,17 +1579,17 @@ pub enum WorldEvent {
         /// What it passes through from now on, f7.
         pierce: i64,
         /// Its hit up to now, f3.
-        from: libretrv_content::tables::DamageInfo,
+        from: Box<libretrv_content::tables::DamageInfo>,
         /// Its hit from now on, s1.f1, of which f3 tells what differs.
-        to: libretrv_content::tables::DamageInfo,
+        to: Box<libretrv_content::tables::DamageInfo>,
     },
     /// An ability entity came into being: an icicle, an explosion, an impact entity (a form-A
     /// spawn without fields 6 and 7, then the scale and the collision mask its spawner set;
     /// [`crate::ability_entities::AbilityEntityView`]).
-    AbilityEntitySpawned(crate::ability_entities::AbilityEntityView),
+    AbilityEntitySpawned(Box<crate::ability_entities::AbilityEntityView>),
     /// A player's minion came into being, a creature its ability spawned (a form-A spawn without
     /// fields 6 and 7; [`crate::ability_entities::MinionView`]).
-    MinionSpawned(crate::ability_entities::MinionView),
+    MinionSpawned(Box<crate::ability_entities::MinionView>),
     /// A minion's activation, at its first tick: the mobs' activation without 0x0E.
     MinionActivated { minion: EntityId },
     /// A walking minion's activation, at its first tick: a mob's activation, on its brain's state
@@ -1696,7 +1697,7 @@ pub enum WorldEvent {
         player: EntityId,
         /// The slots its items changed; empty when it ended having made none since.
         update: InventoryUpdate,
-        progress: crate::crafting::CraftProgress,
+        progress: Box<crate::crafting::CraftProgress>,
         /// The results the host grants, when it made items ([`crate::CraftRequest::lacks`]).
         grants: Vec<libretrv_content::tables::RecipeItem>,
     },

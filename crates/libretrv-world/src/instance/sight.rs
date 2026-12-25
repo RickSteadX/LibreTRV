@@ -5,15 +5,20 @@
 mod columns;
 
 use std::collections::{BTreeMap, HashSet};
+use std::hash::BuildHasherDefault;
 use std::time::Instant;
 
 use super::{Instance, Sim};
 use crate::ability_entities::root_of;
+use crate::adventure::PointHasher;
 use crate::data::WorldMobs;
 use crate::delves::events::DelveEvent;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 
 pub use columns::ViewData;
+
+/// A set of mobs, asked for each player and mob at every tick.
+type Shown = HashSet<EntityId, BuildHasherDefault<PointHasher>>;
 
 /// Which mobs each player is shown.
 #[derive(Clone, Debug, Default)]
@@ -24,9 +29,9 @@ pub(crate) struct Sights {
     /// A delve's world's column view ([`columns`]): its mobs and devices by the column rule.
     columns: Option<Box<columns::Columns>>,
     /// Per player, the mobs (and a delve's devices) it was shown and not since told gone.
-    shown: BTreeMap<SessionId, HashSet<EntityId>>,
+    shown: BTreeMap<SessionId, Shown>,
     /// The mobs removed since the last sweep, whose removal still goes to those shown them.
-    gone: HashSet<EntityId>,
+    gone: Shown,
     /// The followers told to their own player alone, a companion (`crate::welcome_back`), and that
     /// player: kept past the follower's despawn, so that its removal goes to that player too.
     own: BTreeMap<EntityId, SessionId>,
@@ -464,9 +469,10 @@ impl Instance {
         let mut changes = Vec::new();
         for (&session, player) in &sim.players {
             let feet = player.position.to_array();
+            let shown = sim.sights.shown.get(&session);
             for &(mob, at, everywhere, dead) in &mobs {
                 let distance = flat(feet, at);
-                if sim.sights.sees(session, mob) {
+                if shown.is_some_and(|shown| shown.contains(&mob)) {
                     if !everywhere && distance > leave {
                         changes.push(Change::Drop(session, mob, at));
                     }

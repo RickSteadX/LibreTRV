@@ -195,7 +195,7 @@ fn throw_and_break(t: &mut Harness, offsets: &[(u64, f32)]) -> (Vec<LootCube>, B
             match out.event {
                 WorldEvent::LootCollected(cube) if out.to == SessionId(1) => {
                     assert_eq!(hit, 20, "a cube before the 20th hit");
-                    cubes.push(cube);
+                    cubes.push(*cube);
                 }
                 WorldEvent::ExperienceGained { player, .. } => {
                     gained.insert(player);

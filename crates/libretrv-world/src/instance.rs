@@ -698,6 +698,8 @@ pub struct Instance {
     opened: Instant,
     /// How many times it ticked, and those ticks' time on the clock ([`Instance::tick_time`]).
     ticks: (u64, Duration),
+    /// How many events its last tick told, the room the next one's list starts with.
+    told: usize,
     /// The world health bar's list as last sent ([`WorldEvent::WorldHealthMobs`]).
     world_health: Vec<EntityId>,
     /// Its invasion, if one is on ([`crate::invasions`]).
@@ -958,6 +960,7 @@ impl Instance {
             last_tick: None,
             opened: Instant::now(),
             ticks: (0, Duration::ZERO),
+            told: 0,
             world_health: Vec::new(),
             invading: None,
             critters: crate::critters::Critters::default(),
@@ -3402,7 +3405,7 @@ impl Sim {
         }
         let entity = view.entity;
         self.admit_near(entity, view.position);
-        let mut events = self.to_all(&WorldEvent::MobSpawned(view));
+        let mut events = self.to_all(&WorldEvent::MobSpawned(Box::new(view)));
         for done in [held, own] {
             events.extend(done.events);
             events.extend(self.run_spawns(blocks, done.spawns, now));
@@ -4675,7 +4678,7 @@ impl Instance {
             yaw: place.yaw,
             health: ents.vitals.get(&id).map_or(0, Vitals::hits_left),
             quest: totem.or_else(heart),
-            lock: self.lock_of(id),
+            lock: self.lock_of(id).map(Box::new),
         })
     }
 
@@ -5088,7 +5091,7 @@ impl Instance {
         let mut view = mind.view.clone();
         view.mods
             .retain(|(key, _)| mind.sheet.entries().contains_key(key));
-        show(WorldEvent::MobSpawned(view));
+        show(WorldEvent::MobSpawned(Box::new(view)));
         show(WorldEvent::MobActivated {
             mob: entity,
             fighting: false,
@@ -5485,7 +5488,9 @@ impl Instance {
     fn tick_at(&mut self, now: Instant) -> Vec<Outgoing> {
         self.last_tick = Some(now);
         self.sim.regenerate_players(now);
-        let mut events = self.tick_dungeons(now);
+        // As much room as the last tick took and a little more, so that it seldom moves.
+        let mut events = Vec::with_capacity(self.told + self.told / 4);
+        events.extend(self.tick_dungeons(now));
         // After the dungeons' look, so that a Pinnacle's wipe takes its dead in its tick.
         events.extend(self.raise_dead(now));
         events.extend(self.tick_spawner(now));
@@ -5523,8 +5528,7 @@ impl Instance {
         // the mobs' step logs under the world, which the sim does not know.
         let mobs_span = debug_span!("mobs", world = %self.world.id);
         let (sim, blocks) = self.sim_and_blocks();
-        let (told, fallen) = mobs_span.in_scope(|| sim.tick_mobs(&blocks, now));
-        events.extend(told);
+        let fallen = mobs_span.in_scope(|| sim.tick_mobs(&blocks, now, &mut events));
         // After the mobs moved, so that a projectile meets them where they are at this tick.
         // First the spawns that the damage over time's f16 and the fuel tiers' effects asked
         // for. Then the entities' part, which leaves those born at this tick for the next
@@ -5542,7 +5546,7 @@ impl Instance {
         events.extend(self.tick_traps(now));
         events.extend(crate::live_plants::tick(self, now));
         let (sim, blocks) = self.sim_and_blocks();
-        events.extend(sim.flights(&blocks, now));
+        sim.flights(&blocks, now, &mut events);
         // A dungeon's boss that fell is looked for there ([`Instance::clear_if_won`]).
         self.runs.fallen.extend(fallen);
         events.extend(self.tick_converters(now));
@@ -5583,6 +5587,7 @@ impl Instance {
         // The births and removals of the dungeons, the spawner and the deaths due.
         events.extend(self.tell_world_health());
         events.extend(self.sweep_sights(now));
+        self.told = events.len();
         events
     }
 
@@ -5800,18 +5805,20 @@ impl Sim {
 
     /// The mobs' part of the tick over `blocks` ([`Sim::summons_leave`], [`Sim::mob_born`]): every
     /// mob thinks in spawn order with the players where they are at the tick's start, then shots
-    /// ([`Sim::mob_shot`]), removals and swings, as the brain store's two walks need.
+    /// ([`Sim::mob_shot`]), removals and swings, as the brain store's two walks need. What it
+    /// tells goes after `events`; the mobs gone are given back, with where each was.
     fn tick_mobs(
         &mut self,
         blocks: &Blocks,
         now: Instant,
-    ) -> (Vec<Outgoing>, Vec<(EntityId, [f32; 3])>) {
+        events: &mut Vec<Outgoing>,
+    ) -> Vec<(EntityId, [f32; 3])> {
         self.walks.tick();
         self.taken.retain(|_, (until, _)| now < *until);
         if self.ents.brain.is_empty() {
-            return (Vec::new(), Vec::new());
+            return Vec::new();
         }
-        let mut events = self.summons_leave(now);
+        events.extend(self.summons_leave(now));
         events.extend(self.born_health(now));
         let (players, lured) = self.quarry();
         // Whom each brain that looks for a target at this tick may take, the first valid
@@ -6143,7 +6150,7 @@ impl Sim {
                 }));
             }
         }
-        events.extend(self.to_all_each(&told));
+        told.iter().for_each(|event| self.tell(event, events));
         // What their states reached since (crate::mobs's `played`).
         events.extend(self.play_mobs(blocks, now));
         for shot in shots {
@@ -6182,11 +6189,11 @@ impl Sim {
             removed.push(WorldEvent::MobRemoved { mob, position });
             fallen.push((mob, position));
         }
-        events.extend(self.to_all_each(&removed));
+        (removed.iter()).for_each(|event| self.tell(event, events));
         for (mob, target, power) in hits {
             events.extend(self.mob_hits(&sessions, mob, target, power, now));
         }
-        (events, fallen)
+        fallen
     }
 
     /// Lands the swing of the mob `mob` on the player entity `target`, or on a minion the mobs

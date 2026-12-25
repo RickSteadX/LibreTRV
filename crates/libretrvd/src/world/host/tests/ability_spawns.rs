@@ -24,7 +24,7 @@ fn walker_states_go_on_brain() {
     // Made-up values: Alice's walker 900.
     let minion = EntityId(900);
     let born = |brain: &str, start| {
-        WorldEvent::MinionSpawned(MinionView {
+        WorldEvent::MinionSpawned(Box::new(MinionView {
             entity: minion,
             prefab: "abilities/test/walker".into(),
             skeleton: None,
@@ -43,7 +43,7 @@ fn walker_states_go_on_brain() {
             start,
             health: Some(100.0),
             tags: Vec::new(),
-        })
+        }))
     };
     let (chicken, _) = run(born("meleeBasic", Some(Instant::now())));
     assert_eq!(chicken[0], (0x2E, vec![(0, 0), (0, 1), (0, 6)]));
@@ -109,7 +109,7 @@ fn minion_birth_activation_and_growth_forms() {
     let alice = f.account("Alice");
     f.join(1, alice, 41);
     // Made-up values: Alice's turret 900 with its slot's ability 902, two stats of hers.
-    let birth = WorldEvent::MinionSpawned(MinionView {
+    let birth = WorldEvent::MinionSpawned(Box::new(MinionView {
         entity: EntityId(900),
         prefab: "abilities/test/plant".into(),
         skeleton: None,
@@ -132,7 +132,7 @@ fn minion_birth_activation_and_growth_forms() {
         start: Some(Instant::now()),
         health: None,
         tags: Vec::new(),
-    });
+    }));
     let encode = |event: &WorldEvent| {
         let mut frames = f
             .host
@@ -243,7 +243,7 @@ fn creature_birth_names_spawner() {
     };
     let (owner, spawner) = (Val::I64(41), Val::I64(950));
     let minion = |prefab: &str, parent| {
-        WorldEvent::MinionSpawned(MinionView {
+        WorldEvent::MinionSpawned(Box::new(MinionView {
             entity: EntityId(900),
             prefab: prefab.into(),
             skeleton: None,
@@ -262,7 +262,7 @@ fn creature_birth_names_spawner() {
             start: None,
             health: None,
             tags: Vec::new(),
-        })
+        }))
     };
     // A 0x11A's spawn of a prefab of team 0, a client seed's, and a decoy's of its prefab's team.
     let spawned = team(&f, &minion(plant, Some(EntityId(950))));
@@ -278,7 +278,7 @@ fn creature_birth_names_spawner() {
     let (data, tortoise) = (Data::builtin(), mob("tortoise"));
     let mut view = plain_view(data, tortoise, 70_002, [3.5, 32.0, 3.5], [3, 32, 3], 0.0);
     (view.entity, view.owner) = (EntityId(70_001), Some(EntityId(950)));
-    let zone = WorldEvent::MobSpawned(view);
+    let zone = WorldEvent::MobSpawned(Box::new(view));
     let ours = [(0, spawner.clone()), (2, spawner.clone())];
     assert_eq!(team(&f, &zone), ours);
     let friendly = Prefab {
@@ -311,7 +311,7 @@ fn minion_wears_owner_skin_parts() {
     // Made-up values: Alice's plant 900 on the flower skeleton the level skin of her class (the
     // adventurer) dresses, as the gatling's prefab hangs no parts of its own on its skeleton.
     let born = |skeleton: &str| {
-        WorldEvent::MinionSpawned(MinionView {
+        WorldEvent::MinionSpawned(Box::new(MinionView {
             entity: EntityId(900),
             prefab: "abilities/test/plant".into(),
             skeleton: Some(skeleton.to_owned()),
@@ -330,7 +330,7 @@ fn minion_wears_owner_skin_parts() {
             start: Some(Instant::now()),
             health: None,
             tags: Vec::new(),
-        })
+        }))
     };
     let run = |event: &WorldEvent, to| {
         let frames = f
@@ -423,7 +423,7 @@ fn armed_minion_carries_owner_weapon() {
         ..unarmed.clone()
     };
     let run = |view: &MinionView, to| {
-        let event = WorldEvent::MinionSpawned(view.clone());
+        let event = WorldEvent::MinionSpawned(Box::new(view.clone()));
         let frames = f
             .host
             .encode(&event, SessionId(to), &Default::default(), None);

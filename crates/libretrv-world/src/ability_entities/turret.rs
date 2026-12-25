@@ -74,31 +74,61 @@ impl Sim {
         self.ents.told.get(&id).cloned().unwrap_or_default()
     }
 
-    /// What the minion `id` may target at `now` within `reach`, nearest first, then by id.
-    pub(super) fn foes(&self, id: EntityId, now: Instant, reach: f32) -> Vec<EntityId> {
+    /// What the minion `id` may target at `now`, with where each stands, of those standing where
+    /// `near` takes them: nearest first, then by id.
+    pub(super) fn foes(
+        &self,
+        id: EntityId,
+        now: Instant,
+        near: impl Fn([f32; 3]) -> bool,
+    ) -> Vec<(EntityId, [f32; 3])> {
         let Some(place) = self.ents.place.get(&id) else {
             return Vec::new();
         };
-        let mut near: Vec<(f32, EntityId)> = self
-            .targets(id, now)
-            .into_iter()
-            .filter(|target| {
-                target.hostile
-                    && !self.ents.prop.contains_key(&target.entity)
-                    && !self.holds_tag(target.entity, NO_AGGRO)
-            })
-            .map(|target| (distance(place.at, target.feet), target.entity))
-            .filter(|&(away, _)| away <= reach)
+        let side = self.side_of(id, false);
+        let mut foes: Vec<(f32, EntityId, [f32; 3])> = self
+            .standing([Some(id), Some(side.0)], side.0, now)
+            .filter(|&(entity, feet)| near(feet) && self.is_foe(side, entity))
+            .map(|(entity, feet)| (distance(place.at, feet), entity, feet))
             .collect();
-        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        near.into_iter().map(|(_, entity)| entity).collect()
+        foes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        foes.into_iter()
+            .map(|(_, entity, feet)| (entity, feet))
+            .collect()
+    }
+
+    /// Whether the minion whose chain is `side` ([`Sim::side_of`]) may target the live `entity`.
+    fn is_foe(&self, side: (EntityId, bool), entity: EntityId) -> bool {
+        self.hostile(side, entity)
+            && !self.ents.prop.contains_key(&entity)
+            && !self.holds_tag(entity, NO_AGGRO)
+    }
+
+    /// Where `entity` stands at `now` when it is one of [`Sim::foes`] of the minion `id`.
+    pub(super) fn foe(&self, id: EntityId, entity: EntityId, now: Instant) -> Option<[f32; 3]> {
+        let (ents, side) = (&self.ents, self.side_of(id, false));
+        let live = match self.player_of(entity) {
+            Some((_, player)) => player.in_play(),
+            None => {
+                let sided = ents.sided.contains_key(&entity) && ents.session.contains_key(&side.0);
+                let kept = ents.brain.contains_key(&entity) || ents.minion.contains_key(&entity);
+                (kept || sided) && !ents.dead(entity)
+            }
+        };
+        let other = entity != id && entity != side.0;
+        let foe = live && other && ents.place.contains_key(&id) && self.is_foe(side, entity);
+        foe.then(|| self.at(entity, now)).flatten()
     }
 
     /// The turret `id`'s pick of its target, told when it changes: the first valid of its foes
     /// ([`Sim::first_valid`]), else the one it holds.
     fn pick(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
         let reach = self.ents.minion.get(&id).map_or(0.0, |m| m.behaviour.reach);
-        let foes = self.foes(id, now, reach);
+        let here = self.ents.place.get(&id).map(|place| place.at);
+        let foes = self.foes(id, now, |feet| {
+            here.is_some_and(|here| distance(here, feet) <= reach)
+        });
+        let foes: Vec<EntityId> = foes.into_iter().map(|(foe, _)| foe).collect();
         let Some(minion) = self.ents.minion.get(&id) else {
             return Vec::new();
         };

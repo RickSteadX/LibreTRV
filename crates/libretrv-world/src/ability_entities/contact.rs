@@ -288,8 +288,8 @@ impl Sim {
         let event = WorldEvent::BulletTurned {
             bullet: walk.id,
             pierce: turn.pierce,
-            from: turn.from,
-            to: turn.to,
+            from: Box::new(turn.from),
+            to: Box::new(turn.to),
         };
         let told = self.ents.told.get(&walk.id).map_or(&[][..], Vec::as_slice);
         self.to_told(told, &event)

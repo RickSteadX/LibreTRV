@@ -428,7 +428,7 @@ fn lair_boss_adds_pay_nothing() {
     let woke = to(&t.registry.tick(start), 1);
     let born: Vec<&MobView> = (woke.iter())
         .filter_map(|event| match event {
-            WorldEvent::MobSpawned(view) if at_spot(view) => Some(view),
+            WorldEvent::MobSpawned(view) if at_spot(view) => Some(&**view),
             _ => None,
         })
         .collect();

@@ -178,6 +178,14 @@ impl EditLayer {
         self.cells.get(&cell)?.get(&index).copied()
     }
 
+    /// Whether an edit may stand in the map column at `origin`: whether a storage cell over it
+    /// holds some.
+    pub(crate) fn near_column(&self, [x, z]: [i32; 2]) -> bool {
+        let layers = (0..crate::COLUMN_HEIGHT).step_by(STORAGE_CELL.size()[1] as usize);
+        let mut cells = layers.map(|y| STORAGE_CELL.chunk_of(BlockPos::new(x, y, z)));
+        !self.cells.is_empty() && cells.any(|cell| self.cells.contains_key(&cell))
+    }
+
     /// Records an authorised world edit. Returns false (and changes nothing) for a permit aimed at
     /// a cornerstone.
     pub(crate) fn apply(&mut self, permit: &BlockPermit, block: Block) -> bool {

@@ -1527,7 +1527,7 @@ impl Registry {
         let until = now + std::time::Duration::from_secs_f32(cube.flight);
         instance.loot_clock().fly(cube.cube, cube.at, until);
         let others: Vec<SessionId> = instance.sessions().filter(|&to| to != session).collect();
-        let flying = WorldEvent::LootCollected(cube.clone());
+        let flying = WorldEvent::LootCollected(Box::new(cube.clone()));
         let flying: Vec<_> = others
             .iter()
             .map(|&to| Outgoing::new(to, flying.clone()))
@@ -1537,7 +1537,7 @@ impl Registry {
             container: bag.index(),
             item: used,
             path,
-            cube,
+            cube: Box::new(cube),
             update: update.clone(),
         };
         let mut events = inventory_events(session, entity, update, others);

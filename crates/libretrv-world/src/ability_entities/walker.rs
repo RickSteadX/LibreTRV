@@ -20,7 +20,9 @@ use crate::effects::mods_source;
 use crate::events::{EntityId, EntityIds, Outgoing, WorldEvent};
 use crate::instance::Sim;
 use crate::mobs::sheet::{FIRST_EFFECT_KEY, MOVEMENT_SPEED, MobModifier, MobSheet};
-use crate::mobs::{Act, Brain, Leader, MOB_BOUNDS, MOB_GRAVITY, MobSeed, Tactics, settle};
+use crate::mobs::{
+    Act, Brain, Leader, MOB_BOUNDS, MOB_GRAVITY, MobSeed, Tactics, distance_3d, settle,
+};
 use crate::motion::{Blocks, body_box, overlaps};
 use crate::stats::{STAT_COUNT, Source, StatSheet};
 
@@ -286,21 +288,21 @@ impl Walker {
         slots.filter_map(|ability| self.slot_of(ability)).collect()
     }
 
-    /// Whether it looks for a target among `foes` at `now`: its search when its retarget is due
-    /// or its target lost, else as its mind looks while idle ([`Brain::picks`]).
-    fn picks(&self, now: Instant, foes: &[(EntityId, [f32; 3])]) -> Option<f32> {
+    /// Whether it looks for a target at `now`, its own no foe any more when `lost`: its search when
+    /// its retarget is due or its target lost, else as its mind looks while idle
+    /// ([`Brain::picks`]).
+    fn picks(&self, now: Instant, lost: bool) -> Option<f32> {
         let held = self.brain.target().filter(|_| !self.brain.taunted());
-        let due = held.is_some_and(|held| now >= self.picks || !foes.iter().any(|f| f.0 == held));
+        let due = held.is_some_and(|_| now >= self.picks || lost);
         due.then_some(self.search).or_else(|| self.brain.picks(now))
     }
 
-    /// Its pick at `now` among `foes`: nothing while idle, where its mind takes
-    /// the target it is offered, or taunted, where it takes its taunter.
-    fn pick(&mut self, now: Instant, foes: &[(EntityId, [f32; 3])], acts: &mut Vec<Act>) {
+    /// Its pick at `now`, its own target no foe any more when `lost`: nothing while idle, where
+    /// its mind takes the target it is offered, or taunted, where it takes its taunter.
+    fn pick(&mut self, now: Instant, lost: bool, acts: &mut Vec<Act>) {
         let Some(held) = self.brain.target().filter(|_| !self.brain.taunted()) else {
             return;
         };
-        let lost = !foes.iter().any(|&(foe, _)| foe == held);
         // A walk that waited made no offer: it looks again at the next tick.
         if (!lost && now < self.picks) || !self.brain.looked(now) {
             return;
@@ -374,18 +376,16 @@ impl Sim {
         if !acts || self.ents.dead(id) {
             return Vec::new();
         }
-        let foes: Vec<(EntityId, [f32; 3])> = self
-            .foes(id, now, f32::INFINITY)
-            .into_iter()
-            .filter_map(|foe| Some((foe, self.at(foe, now)?)))
-            .collect();
         let taunter = (taunts.get(&id).into_iter().flatten())
-            .find(|&&holder| foes.iter().any(|&(foe, _)| foe == holder))
+            .find(|&&holder| self.foe(id, holder, now).is_some())
             .copied();
-        // The first valid of those within its search, nearest first, when it looks.
         let walker = self.ents.minion.get(&id).and_then(|m| m.walker.as_ref());
+        let held = walker.and_then(|walker| walker.brain.target());
+        let lost = held.is_some_and(|held| self.foe(id, held, now).is_none());
+        // The first valid of those within its search, nearest first, when it looks.
         let looks = walker.and_then(|walker| {
-            let radius = walker.picks(now, &foes)?;
+            let (radius, here) = (walker.picks(now, lost)?, walker.brain.position(now));
+            let foes = self.foes(id, now, |feet| distance_3d(here, feet) <= radius);
             Some(walker.brain.candidates(now, radius, &foes))
         });
         let pick = looks.and_then(|looks| self.first_valid(blocks, id, looks, now).ok());
@@ -395,6 +395,11 @@ impl Sim {
             brain.offer(now, pick);
         }
         self.route(blocks, &[id], now);
+        // The foes its mind asks after by name, all it reads of them.
+        let asked = self.any_brain(id).into_iter().flat_map(|b| b.asks(now));
+        let foes: Vec<(EntityId, [f32; 3])> = (asked.chain(taunter))
+            .filter_map(|foe| Some((foe, self.foe(id, foe, now)?)))
+            .collect();
         let content = Arc::clone(&self.content);
         let spawned = self.ents.spawned.get(&id).map_or("", |s| s.prefab.as_str());
         let creature = content.prefabs.get(spawned);
@@ -437,7 +442,7 @@ impl Sim {
         walker.brain.lead(leader);
         walker.brain.taunt(taunter);
         let mut acts = Vec::new();
-        walker.pick(now, &foes, &mut acts);
+        walker.pick(now, lost, &mut acts);
         acts.extend(walker.brain.think(now, &foes, blocks));
         let matched = matched.filter(|_| walker.brain.following());
         let rematch = (matched != held)

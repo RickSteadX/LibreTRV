@@ -825,7 +825,7 @@ fn spikebots_chase_and_expire() {
     // The four, at the abdomen as it is posed at the begin, in the Titan's frame.
     let bots: Vec<&MobView> = (seen.iter())
         .filter_map(|(at, event)| match event {
-            WorldEvent::MobSpawned(view) if *at == 0.0 => Some(view),
+            WorldEvent::MobSpawned(view) if *at == 0.0 => Some(&**view),
             _ => None,
         })
         .collect();

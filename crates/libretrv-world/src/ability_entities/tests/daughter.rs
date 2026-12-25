@@ -572,7 +572,7 @@ fn daughter_sword_burst_and_meteor_geysers() {
     let meteor = npc("spawn_meteor_effect");
     let views = |seen: &[(u64, WorldEvent)], of: &str| -> Vec<(u64, AbilityEntityView)> {
         let views = seen.iter().filter_map(|(t, e)| match e {
-            E::AbilityEntitySpawned(v) if v.prefab == of => Some((*t, v.clone())),
+            E::AbilityEntitySpawned(v) if v.prefab == of => Some((*t, (**v).clone())),
             _ => None,
         });
         views.collect()

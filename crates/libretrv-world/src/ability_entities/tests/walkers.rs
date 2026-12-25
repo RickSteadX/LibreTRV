@@ -109,7 +109,17 @@ fn chicken_walks_to_nearest_foe() {
             nearer = Some(rig.mob_at(standing_mob(), 10.5, 0.5));
         }
         let ms = 10 + tick * 40;
-        for event in to(&rig.tick(ms), 1) {
+        let told = rig.tick(ms);
+        let now = rig.at(ms);
+        let sim = &rig.instance().sim;
+        // Each of its foes, and no one else, is one asked for alone.
+        let foes: BTreeSet<EntityId> = (sim.foes(id, now, |_| true).into_iter())
+            .map(|(foe, _)| foe)
+            .collect();
+        let alone = (0..id.0 + 20).map(EntityId);
+        let alone = alone.filter(|&entity| sim.foe(id, entity, now).is_some());
+        assert_eq!(foes, alone.collect(), "{ms}");
+        for event in to(&told, 1) {
             match event {
                 WorldEvent::WalkerState { minion, state, .. } if *minion == id => {
                     chases.push(*state);

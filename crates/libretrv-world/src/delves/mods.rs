@@ -1401,7 +1401,7 @@ mod tests {
         let chickens: Vec<&crate::MobView> = to(&out, 1)
             .into_iter()
             .filter_map(|event| match event {
-                WorldEvent::MobSpawned(view) if view.kind == CHICKEN => Some(view),
+                WorldEvent::MobSpawned(view) if view.kind == CHICKEN => Some(&**view),
                 _ => None,
             })
             .collect();

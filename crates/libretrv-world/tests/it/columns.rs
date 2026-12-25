@@ -444,6 +444,7 @@ fn protection_switch_resends_columns() {
 #[test]
 fn terrain_keeps_cell_class() {
     use libretrv_world::block_kinds::CellClass::{self, BulletsOnly, Free, PlayersOnly, WalkSolid};
+    use libretrv_world::walks::WalkCells;
     use libretrv_world::worlds::{TierWorld, ZoneLevel};
     // The four kinds a player stands on and a walk does not, and a plant only a bullet meets.
     let cell = |kind| Cell {
@@ -484,6 +485,18 @@ fn terrain_keeps_cell_class() {
                 let shown = class_of(hub.cell_at(at(x, y, z), open));
                 let read = [blocks.class_at(at(x, y, z)), reader.class_at(at(x, y, z))];
                 assert_eq!(read, [shown; 2], "{x} {y} {z} open {open}");
+            }
+        }
+        // Many cells read up at once, past the column's ends too, are each cell's.
+        for [ox, oz] in [ENTRY[0], LOT] {
+            for i in 0..16 * 16 * 26 {
+                let from = [ox + i % 16, i / 256 * 10 - 4, oz + i / 16 % 16];
+                let one = |k: &i32| {
+                    let cell = [from[0], from[1] + k, from[2]];
+                    blocks.class_reader().walk_solid(cell) == Some(false)
+                };
+                let each = (0..13).filter(one).fold(0, |bits, k| bits | 1 << k);
+                assert_eq!(reader.free_cells(from, 13), each, "{from:?} open {open}");
             }
         }
         let row: Vec<CellClass> = (32..40).map(|x| blocks.class_at(at(x, 21, 35))).collect();

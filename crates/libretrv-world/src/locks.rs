@@ -482,7 +482,10 @@ impl Instance {
             }
             if held.kit.lock != before {
                 let lock = held.kit.lock.clone();
-                told.extend(self.sim.to_all(&WorldEvent::LockChanged { vault, lock }));
+                told.extend(self.sim.to_all(&WorldEvent::LockChanged {
+                    vault,
+                    lock: Box::new(lock),
+                }));
             }
         }
         for opened in through.iter().filter(|opened| !opened.delve) {

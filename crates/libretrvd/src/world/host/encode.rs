@@ -1473,7 +1473,7 @@ impl WorldHost {
             ),
             WorldEvent::UpgradePreviewed { player, preview } => {
                 let items = &self.registry.content().items;
-                match protocol::stored_item_update(player.0, preview.as_ref(), items) {
+                match protocol::stored_item_update(player.0, preview.as_deref(), items) {
                     Ok(update) => one(update, world),
                     Err(error) => {
                         // The deltas are checked by the protocol's tests; this is a bug.
@@ -2451,7 +2451,7 @@ impl WorldHost {
                 world_time: at(*start),
                 lifetime: *life,
                 mask: *mask,
-                returner: *returner,
+                returner: returner.as_deref().copied(),
                 unclaimed: *unpredicted && own(*owner),
             })),
             WorldEvent::BulletTurned {

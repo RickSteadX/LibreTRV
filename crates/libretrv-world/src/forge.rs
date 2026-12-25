@@ -216,7 +216,10 @@ impl Registry {
         let player = self.player_mut(session).ok_or(ForgeRefusal::NotInWorld)?;
         player.previewed = preview.as_ref().map(|(_, item)| (*item, request.upgrade));
         let player = player.entity;
-        let event = WorldEvent::UpgradePreviewed { player, preview };
+        let event = WorldEvent::UpgradePreviewed {
+            player,
+            preview: preview.map(Box::new),
+        };
         Ok(vec![Outgoing::new(session, event)])
     }
 

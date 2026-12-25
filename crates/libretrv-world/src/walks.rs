@@ -5,7 +5,9 @@
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::hash::BuildHasherDefault;
 
+use crate::adventure::PointHasher;
 use crate::events::EntityId;
 
 /// The cells a walk reads.
@@ -23,7 +25,17 @@ pub trait WalkCells {
     fn collides(&mut self, at: [i32; 3]) -> Option<bool> {
         self.walk_solid(at)
     }
+
+    /// Which of the `count` cells from `at` up, at most 128, are free: a bit each, `at`'s the
+    /// lowest, set where [`WalkCells::walk_solid`] is `Some(false)`.
+    fn free_cells(&mut self, [x, y, z]: [i32; 3], count: i32) -> u128 {
+        let free = (0..count).filter(|&k| self.walk_solid([x, y + k, z]) == Some(false));
+        free.fold(0, |bits, k| bits | 1 << k)
+    }
 }
+
+/// The heights [`Rules::find`] looks at in one read of its column.
+const FIND_SPAN: i32 = 24;
 
 /// The cell that holds the point `at`.
 #[must_use]
@@ -42,7 +54,8 @@ pub fn dropped(cells: &mut impl WalkCells, [x, y, z]: [i32; 3]) -> [i32; 3] {
 }
 
 /// A walk's rules: its most A* pops, the highest climb and the deepest drop of a move, and the
-/// free cells over a standable cell.
+/// free cells over a standable cell. The last three are 126 at most together, one read of a column
+/// ([`WalkCells::free_cells`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Query {
     pub limit: usize,
@@ -147,26 +160,28 @@ struct Rules<'c, C> {
 
 impl<C: WalkCells> Rules<'_, C> {
     /// The free cells from `at` up, at most `most`, stopped by a walk-solid or unsent one.
-    fn free(&mut self, [x, y, z]: [i32; 3], most: i32) -> i32 {
-        let mut k = 0;
-        while k < most && self.cells.walk_solid([x, y + k, z]) == Some(false) {
-            k += 1;
-        }
-        k
-    }
-
-    fn standable(&mut self, [x, y, z]: [i32; 3]) -> bool {
-        let height = self.query.clearance;
-        self.cells.walk_solid([x, y - 1, z]) != Some(false)
-            && self.free([x, y, z], height) == height
+    fn free(&mut self, at: [i32; 3], most: i32) -> i32 {
+        self.cells.free_cells(at, most).trailing_ones() as i32
     }
 
     /// The first standable height of the column `x`, `z` from `y` on, `steps` up at most, or down
-    /// when it is below 0.
+    /// when it is below 0: one with free cells of the clearance over a cell that is not.
     fn find(&mut self, x: i32, y: i32, z: i32, steps: i32) -> Option<i32> {
-        (0..=steps.abs())
-            .map(|k| y + k * steps.signum())
-            .find(|&h| self.standable([x, h, z]))
+        let (way, clearance) = (steps.signum(), self.query.clearance);
+        (0..=steps.abs()).step_by(FIND_SPAN as usize).find_map(|k| {
+            let span = (steps.abs() - k).min(FIND_SPAN - 1);
+            // The cell under the lowest height looked at.
+            let low = (y + k * way).min(y + (k + span) * way) - 1;
+            let free = self.cells.free_cells([x, low, z], span + 1 + clearance);
+            let room = (1..=clearance).fold(!free, |room, over| room & free >> over);
+            let stands = room & ((1 << (span + 1)) - 1);
+            let first = if way < 0 {
+                127u32.checked_sub(stands.leading_zeros())
+            } else {
+                (stands != 0).then(|| stands.trailing_zeros())
+            };
+            first.map(|bit| low + 1 + bit as i32)
+        })
     }
 
     fn snap(&mut self, [x, y, z]: [i32; 3]) -> Option<[i32; 3]> {
@@ -182,12 +197,8 @@ impl<C: WalkCells> Rules<'_, C> {
 
     /// Whether a move from `at` to `to` in a neighbouring column has room. That is the clearance
     /// at `at`'s height there. Else, for a climb, free cells over the walker's head as high as it,
-    /// and for a drop a free column from `to` up to the walker's head. In a straight try
-    /// (`kinds`), `to`'s kind must not refuse a walk.
-    fn room(&mut self, at: [i32; 3], to: [i32; 3], kinds: bool) -> bool {
-        if kinds && self.cells.refuses_walk(to) {
-            return false;
-        }
+    /// and for a drop a free column from `to` up to the walker's head.
+    fn room(&mut self, at: [i32; 3], to: [i32; 3]) -> bool {
         let height = self.query.clearance;
         if self.free([to[0], at[1], to[2]], height) == height {
             return true;
@@ -237,7 +248,8 @@ impl<C: WalkCells> Rules<'_, C> {
     /// The straight walk's step into `cell` (`FUN_140902e10`), which moves the walker `at` and its
     /// `ground`. In its own column it moves within the climb above its ground or the drop below
     /// it, or at its ground. Into a new column it goes onto the first standable cell searching up
-    /// within what is left of the climb, else down within the drop, with the move's room.
+    /// within what is left of the climb, else down within the drop, with the move's room, of a
+    /// kind that does not refuse a walk.
     fn visit(&mut self, at: &mut [i32; 3], ground: &mut i32, cell: [i32; 3]) -> bool {
         let (query, [x, y, z]) = (self.query, cell);
         if x == at[0] && z == at[2] {
@@ -251,11 +263,48 @@ impl<C: WalkCells> Rules<'_, C> {
         }
         let found = (self.find(x, at[1], z, query.up - (y - *ground)))
             .or_else(|| self.find(x, at[1], z, -query.down));
-        let Some(height) = found.filter(|&height| self.room(*at, [x, height, z], true)) else {
+        let mut goes = |to: [i32; 3]| !self.cells.refuses_walk(to) && self.room(*at, to);
+        let Some(height) = found.filter(|&height| goes([x, height, z])) else {
             return false;
         };
         (*at, *ground) = ([x, height, z], height);
         true
+    }
+
+    /// The heights a move from `at` may take in its neighbouring column at `x`, `z`: the first
+    /// standable down, then the first up, each with the move's room as [`Rules::room`] says it,
+    /// the free cells over the walker's head being `climb`. One read of the column says it all.
+    fn steps(
+        &mut self,
+        at: [i32; 3],
+        [x, z]: [i32; 2],
+        climb: i32,
+    ) -> impl Iterator<Item = i32> + use<C> {
+        let Query {
+            up,
+            down,
+            clearance,
+            ..
+        } = self.query;
+        // The cell under the deepest drop is bit 0, `at`'s height bit `here`.
+        let (low, here) = (at[1] - down - 1, down + 1);
+        let free = self.cells.free_cells([x, low, z], here + up + clearance);
+        let is_free = move |bits: std::ops::Range<i32>| {
+            let mask = (1u128 << bits.end) - (1 << bits.start);
+            free & mask == mask
+        };
+        let stands = move |bit: i32| free & 1 << (bit - 1) == 0 && is_free(bit..bit + clearance);
+        let level = is_free(here..here + clearance);
+        let below = (1..=here).rev().find(|&bit| stands(bit));
+        let above = (here..=here + up).find(|&bit| stands(bit));
+        let roomy = move |&bit: &i32| match bit.cmp(&here) {
+            _ if level => true,
+            Ordering::Greater => climb >= bit - here,
+            Ordering::Less => is_free(bit..here + clearance),
+            Ordering::Equal => false,
+        };
+        let found = below.into_iter().chain(above).filter(roomy);
+        found.map(move |bit| low + bit)
     }
 
     fn search(&mut self, from: [i32; 3], goal: [i32; 3]) -> Option<Vec<[i32; 3]>> {
@@ -265,17 +314,22 @@ impl<C: WalkCells> Rules<'_, C> {
                 .sum::<i64>()
         };
         let mut open = BinaryHeap::from([Reverse((score(from), 0, from))]);
-        let mut came: HashMap<[i32; 3], (i64, [i32; 3])> = HashMap::from([(from, (0, from))]);
-        let mut closed = HashSet::new();
+        type Hasher = BuildHasherDefault<PointHasher>;
+        // A cell as a tuple, whose axes hash a word each.
+        type Point = (i32, i32, i32);
+        let point = |[x, y, z]: [i32; 3]| (x, y, z);
+        let mut came: HashMap<Point, (i64, [i32; 3]), Hasher> = HashMap::default();
+        came.insert(point(from), (0, from));
+        let mut closed: HashSet<Point, Hasher> = HashSet::default();
         while let Some(Reverse((_, cost, at))) = open.pop() {
-            if !closed.insert(at) {
+            if !closed.insert(point(at)) {
                 continue;
             }
             self.pops += 1;
             if at == goal {
                 let (mut path, mut cell) = (vec![goal], goal);
                 while cell != from {
-                    cell = came[&cell].1;
+                    cell = came[&point(cell)].1;
                     path.push(cell);
                 }
                 path.reverse();
@@ -284,18 +338,17 @@ impl<C: WalkCells> Rules<'_, C> {
             if self.pops >= self.query.limit {
                 break;
             }
+            // How far up it may climb from here.
+            let climb = self.free([at[0], at[1] + self.query.clearance, at[2]], self.query.up);
             for (dx, dz) in MOVES {
-                for steps in [-self.query.down, self.query.up] {
-                    let Some(height) = self.find(at[0] + dx, at[1], at[2] + dz, steps) else {
-                        continue;
-                    };
+                for height in self.steps(at, [at[0] + dx, at[2] + dz], climb) {
                     let to = [at[0] + dx, height, at[2] + dz];
-                    if closed.contains(&to) || !self.room(at, to, false) {
+                    if closed.contains(&point(to)) {
                         continue;
                     }
                     let cost = cost + 1 + i64::from(height == at[1] + 1);
-                    if came.get(&to).is_none_or(|&(best, _)| best > cost) {
-                        came.insert(to, (cost, at));
+                    if came.get(&point(to)).is_none_or(|&(best, _)| best > cost) {
+                        came.insert(point(to), (cost, at));
                         open.push(Reverse((cost + score(to), cost, to)));
                     }
                 }
@@ -478,6 +531,14 @@ mod tests {
         assert!(finds(&mut ledges, START, [4, 3, 0], VALID).0);
         assert_eq!(finds(&mut ledges, START, [4, 3, 0], chase), (false, 1024));
         assert!(finds(&mut ledges, [0, 1, 6], [4, 2, 6], chase).0);
+
+        // Off a tower 40 high, past a wall on the line: by a drop that deep alone.
+        let mut high = solid(Cells::default(), [-1, 1, -1], [1, 40, 1]);
+        high = solid(high, [1, 41, 0], [1, 45, 0]);
+        let deep = Query { down: 64, ..chase };
+        assert!(!finds(&mut high, [0, 41, 0], [6, 1, 0], chase).0);
+        let (found, pops) = finds(&mut high, [0, 41, 0], [6, 1, 0], deep);
+        assert!(found && pops > 0, "off the tower: {pops}");
     }
 
     #[test]

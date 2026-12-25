@@ -249,8 +249,8 @@ fn loot_cubes_fly_to_owner() {
         assert_eq!(
             events[..2],
             [
-                WorldEvent::LootCollected(cubes[0].clone()),
-                WorldEvent::LootCollected(cubes[1].clone())
+                WorldEvent::LootCollected(Box::new(cubes[0].clone())),
+                WorldEvent::LootCollected(Box::new(cubes[1].clone()))
             ]
         );
         assert!(matches!(events[2], WorldEvent::InventoryChanged { .. }));
@@ -333,7 +333,9 @@ fn loot_waits_for_room() {
     assert!(!outcome.waiting[0].collects_itself);
     assert_eq!(
         to(&outcome.events, 1),
-        [WorldEvent::LootSpawned(outcome.waiting[0].clone())]
+        [WorldEvent::LootSpawned(Box::new(
+            outcome.waiting[0].clone()
+        ))]
     );
     assert_eq!(t.registry.inventory(SessionId(1)), Some(&full));
     // Looting it without room leaves it there, unanswered.
@@ -433,7 +435,9 @@ fn gear_waits_for_owner_reach() {
         (alice_entity, RING, 0.0)
     );
     for session in [1, 2] {
-        assert!(to(&outcome.events, session).contains(&WorldEvent::LootSpawned(ring.clone())));
+        assert!(
+            to(&outcome.events, session).contains(&WorldEvent::LootSpawned(Box::new(ring.clone())))
+        );
     }
     assert_eq!(
         t.registry.inventory(SessionId(1)).unwrap().count_of(RING),

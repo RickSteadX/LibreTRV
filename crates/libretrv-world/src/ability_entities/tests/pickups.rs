@@ -29,7 +29,7 @@ fn drop_cubes_reach_near_players() {
     let cubes: Vec<&crate::loot::LootCube> = to(&told, 3)
         .into_iter()
         .filter_map(|event| match event {
-            WorldEvent::LootSpawned(cube) => Some(cube),
+            WorldEvent::LootSpawned(cube) => Some(&**cube),
             _ => None,
         })
         .collect();

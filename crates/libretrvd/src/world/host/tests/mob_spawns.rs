@@ -278,7 +278,7 @@ fn delve_path_mob_asset_spawn() {
         context: 51,
         effects: Vec::new(),
     }));
-    let event = WorldEvent::MobSpawned(view.clone());
+    let event = WorldEvent::MobSpawned(Box::new(view.clone()));
     let frames = f
         .host
         .encode(&event, SessionId(1), &Default::default(), None);

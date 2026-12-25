@@ -17,7 +17,7 @@ use super::leap::Leg;
 use super::sheet::{self, MobModifier};
 use super::{Act, Mind};
 use crate::abilities::{THROWN_FLAGS, THROWN_LABEL};
-use crate::ability_entities::sweep::{Body, Core};
+use crate::ability_entities::sweep::{BROAD_SLACK, Body, Core};
 use crate::ability_entities::{EntitySpawn, NO_AGGRO, finder, pulled_back, root_of, unit};
 use crate::combat::{Anchor, MeleeReach, Sweep, rotate, segment_segment};
 use crate::effects::Via;
@@ -847,11 +847,21 @@ impl Sim {
             return false;
         }
         let between = |core: Core| segment_segment(from, to, core.from, core.to) <= core.radius;
-        let others = self.targets(id, now).into_iter();
-        let others = others.filter(|other| other.entity != target);
-        let mut met =
-            others.filter(|other| other.body.as_ref().is_some_and(|b| b.meets(mask, group)));
-        !met.any(|other| other.cores().any(between))
+        // The bodies the line may meet, posed once they may.
+        let ball = (
+            [0, 1, 2].map(|k| (from[k] + to[k]) / 2.0),
+            away / 2.0 + BROAD_SLACK,
+        );
+        let side = self.side_of(id, false);
+        let others = self.standing([Some(id), Some(side.0)], side.0, now);
+        let mut met = others.filter(|&(other, feet)| {
+            let body = self.ents.body.get(&other).filter(|_| other != target);
+            body.is_some_and(|body| body.meets(mask, group) && body.may_meet(feet, ball))
+        });
+        !met.any(|(other, feet)| {
+            let other = self.target_as(other, feet, side, now);
+            other.cores().any(between)
+        })
     }
 
     /// Whether a `Throw` gate of the creature `id` finds its target at `now` over `blocks`

@@ -354,7 +354,7 @@ fn entity(
     };
     (
         entity,
-        instance.to_all(&WorldEvent::AbilityEntitySpawned(view)),
+        instance.to_all(&WorldEvent::AbilityEntitySpawned(Box::new(view))),
     )
 }
 

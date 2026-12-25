@@ -70,7 +70,7 @@ fn shells_of(ticks: &[Vec<Outgoing>]) -> Vec<&AbilityEntityView> {
     let shell = prefab_key("abilities/test/pl_shell");
     let all = ticks.iter().flatten();
     all.filter_map(|out| match &out.event {
-        WorldEvent::AbilityEntitySpawned(view) if out.to == SessionId(1) => Some(view),
+        WorldEvent::AbilityEntitySpawned(view) if out.to == SessionId(1) => Some(&**view),
         _ => None,
     })
     .filter(|view| view.prefab == shell)

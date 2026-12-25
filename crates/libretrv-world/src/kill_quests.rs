@@ -368,7 +368,10 @@ impl Instance {
         }
         let shown: Vec<Outgoing> = (kills.iter())
             .flat_map(|kill| {
-                self.kill_told(&kill.quest, &WorldEvent::KillQuestShown(kill.quest.clone()))
+                self.kill_told(
+                    &kill.quest,
+                    &WorldEvent::KillQuestShown(Box::new(kill.quest.clone())),
+                )
             })
             .collect();
         self.runs.quests.insert(origin, kills);
@@ -467,7 +470,7 @@ impl Instance {
         });
         let shown = kills.flat_map(|(origin, kill)| {
             let wave = self.wave_shown(origin, kill.quest.quest);
-            std::iter::once(WorldEvent::KillQuestShown(kill.quest.clone())).chain(wave)
+            std::iter::once(WorldEvent::KillQuestShown(Box::new(kill.quest.clone()))).chain(wave)
         });
         shown.collect()
     }
@@ -486,7 +489,7 @@ impl Instance {
         let told = self.kill_told(
             &quest,
             &WorldEvent::KillQuestEnded {
-                quest: quest.clone(),
+                quest: Box::new(quest.clone()),
                 granted,
             },
         );
@@ -549,7 +552,7 @@ impl Instance {
             let shown = self.prop_shown(chest).into_iter();
             events.extend(shown.flat_map(|event| self.to_all(&event)));
             let ended = WorldEvent::KillQuestEnded {
-                quest: quest.clone(),
+                quest: Box::new(quest.clone()),
                 granted,
             };
             events.extend(self.kill_told(&quest, &ended));

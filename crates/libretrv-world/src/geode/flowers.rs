@@ -574,7 +574,7 @@ fn steps(instance: &mut Instance, now: Instant) -> Vec<Outgoing> {
                     effects: Vec::new(),
                     fishing: None,
                 };
-                events.extend(instance.to_all(&WorldEvent::AbilityEntitySpawned(view)));
+                events.extend(instance.to_all(&WorldEvent::AbilityEntitySpawned(Box::new(view))));
                 blast.born = Some((entity, now));
                 kept.push(blast);
             }

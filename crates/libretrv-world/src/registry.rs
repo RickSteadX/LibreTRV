@@ -5332,11 +5332,16 @@ impl Registry {
     /// order.
     pub fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
         self.last_tick = Some(now);
-        let mut events: Vec<Outgoing> = self
-            .instances
-            .values_mut()
-            .flat_map(|instance| instance.tick(now))
-            .collect();
+        // The first world's list is kept as it is: a thread serves one world as a rule.
+        let mut events: Vec<Outgoing> = Vec::new();
+        for instance in self.instances.values_mut() {
+            let mut told = instance.tick(now);
+            if events.is_empty() {
+                events = told;
+            } else {
+                events.append(&mut told);
+            }
+        }
         let worlds: Vec<WorldId> = self.instances.keys().copied().collect();
         for &world in &worlds {
             events.extend(self.settle_deaths(world, now));

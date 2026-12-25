@@ -3373,6 +3373,17 @@ impl Brain {
         self.pick.filter(|&(at, _)| at == now)?.1
     }
 
+    /// Whom its [`Brain::think`] at `now` may look up among its players, unless it is a turret or a
+    /// critter, which search them: its target, its pick, and whom its swing or move under way is
+    /// on.
+    pub(crate) fn asks(&self, now: Instant) -> impl Iterator<Item = EntityId> + use<> {
+        let swung = self.swing.map(|(_, on)| on);
+        let moved = self.boss_swing.map(|(_, on, _)| on);
+        [self.target(), self.aggro(now), swung, moved]
+            .into_iter()
+            .flatten()
+    }
+
     /// Whether it was offered a pick at `now`, none where its walk waited: it looks again at the
     /// next tick.
     pub(crate) fn looked(&self, now: Instant) -> bool {

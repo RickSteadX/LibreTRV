@@ -360,7 +360,7 @@ pub(crate) fn spawn(
         };
         events.push(Outgoing::new(
             session,
-            WorldEvent::LootSpawned(made.clone()),
+            WorldEvent::LootSpawned(Box::new(made.clone())),
         ));
         let picked = now + instance.content().data.tuning().loot.pickup_after;
         instance.sim.hold_pickup(made, session, picked);

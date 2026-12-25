@@ -2662,7 +2662,7 @@ fn self_cast_spawns_on_begin() {
         let spawned: Vec<(SessionId, &crate::ability_entities::AbilityEntityView)> = begun
             .iter()
             .filter_map(|out| match &out.event {
-                WorldEvent::AbilityEntitySpawned(view) => Some((out.to, view)),
+                WorldEvent::AbilityEntitySpawned(view) => Some((out.to, &**view)),
                 _ => None,
             })
             .collect();

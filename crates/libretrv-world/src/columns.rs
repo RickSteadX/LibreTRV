@@ -579,6 +579,28 @@ impl ColumnClasses {
         Some(self.0.get(y / edge)?.get(index))
     }
 
+    /// Which of the `count` cells from height `y` up at column-local `x`, `z`, at most 128, a walk
+    /// does not stand on ([`CellClass::walk_solid`]): a bit each, the lowest first. `None` where
+    /// one lies outside the column.
+    pub(crate) fn free_cells(&self, x: usize, y: usize, z: usize, count: usize) -> Option<u128> {
+        let edge = kiwi::CHUNK_EDGE;
+        // A layer's cells fill whole words, so that a cell lies in the same bits at each height.
+        let (index, layer) = (ChunkCells::index(x, 0, z)?, edge * edge / 32);
+        let (word, shift) = (index / 32, index % 32 * 2);
+        let mut free = 0;
+        for y in (y..y + count).rev() {
+            let solid = match self.0.get(y / edge)? {
+                ChunkClasses::Uniform(class) => class.walk_solid(),
+                ChunkClasses::Packed(words) => {
+                    let bits = words.get(y % edge * layer + word)? >> shift & 3;
+                    CellClass::ALL[bits as usize].walk_solid()
+                }
+            };
+            free = free << 1 | u128::from(!solid);
+        }
+        Some(free)
+    }
+
     /// Whether a cell's kind refuses a walk's step onto it ([`block_kinds::refuses_walk`]).
     pub fn refuses_walk(&self) -> bool {
         self.1

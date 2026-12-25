@@ -24,9 +24,9 @@ pub(crate) const FALL_OUT_Y: f32 = -10.0;
 /// The most cells one step's walk visits (a step of 170 blocks/s crosses about 17).
 pub(crate) const MAX_CELLS: usize = 4096;
 
-/// How much wider than a body's bounding ball and the flight's radius the broad phase looks, in
-/// blocks (far above the rounding of the touch search's distances).
-const BROAD_SLACK: f32 = 0.25;
+/// How much wider than a body's bounding ball and the flight's radius the broad phase looks, a
+/// sight line's too, in blocks (far above the rounding of the touch search's distances).
+pub(crate) const BROAD_SLACK: f32 = 0.25;
 
 /// A body's capsule: every point within `radius` of a vertical core from `low` to `high` above
 /// its feet.
@@ -373,6 +373,26 @@ impl Body {
             .chain(parts.iter().map(move |part| part.core(feet, yaw, scale)))
     }
 
+    /// The radius of a ball about its feet that holds it, facing `yaw`, drawn at `scale`: from its
+    /// capsules' ends and radii and its box's corners.
+    pub(crate) fn reach(&self, yaw: f32, scale: f32) -> f32 {
+        let feet = [0.0; 3];
+        let cores = self
+            .cores(feet, yaw, scale)
+            .map(|core| distance(feet, core.from).max(distance(feet, core.to)) + core.radius);
+        let boxed = self.aabb().map(|aabb| {
+            let [x, y, z] = aabb.half;
+            distance(feet, [x, 2.0 * y, z])
+        });
+        cores.chain(boxed).fold(0.0, f32::max)
+    }
+
+    /// Whether it may, on `feet`, meet something in the ball `(centre, radius)`. A compound always
+    /// may: its shapes stand where its pose has them.
+    pub(crate) fn may_meet(&self, feet: [f32; 3], (centre, radius): ([f32; 3], f32)) -> bool {
+        self.is_compound() || distance(feet, centre) <= radius + self.reach(0.0, 1.0)
+    }
+
     /// Its box, when it is one.
     pub(crate) fn aabb(&self) -> Option<Aabb> {
         match self.shape {
@@ -452,6 +472,21 @@ impl Flight {
             to: self.at(end),
             velocity: self.velocity_at(begin),
         })
+    }
+
+    /// A ball that holds all that its steps not yet swept that begin before `ahead` seconds after
+    /// its birth may meet or its area at a contact take; `None` for one that may turn.
+    pub(crate) fn ball(&self, ahead: f32) -> Option<([f32; 3], f32)> {
+        if self.returner.is_some() {
+            return None;
+        }
+        let begin = self.swept();
+        let time = (ahead - begin).max(0.0) + STEP_SECONDS;
+        let speed = distance([0.0; 3], self.velocity_at(begin));
+        let fall = 0.5 * self.gravity.abs() * time * (time + STEP_SECONDS);
+        let area = self.area.map_or(0.0, |shape| shape.extent().max(0.0));
+        let wide = self.radius.max(0.0) + PROBE_RADIUS + BROAD_SLACK;
+        Some((self.at(begin), speed * time + fall + area + wide))
     }
 
     /// Its velocity `t` seconds after its birth.
@@ -772,6 +807,62 @@ mod tests {
             let near = may_meet(&step, &flight, &target);
             assert!(!contact || near, "{step:?} {target:?} {}", flight.radius);
             met += usize::from(contact);
+            skipped += usize::from(!near);
+        }
+        assert!(met > 1_000, "{met} contacts");
+        assert!(skipped > 10_000, "{skipped} left out");
+    }
+
+    /// A flight's ball leaves out no body its steps ahead meet, and most far ones.
+    #[test]
+    fn the_ball_keeps_every_contact() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut unit = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let shapes = [
+            Shape::Capsule(Capsule::of_prefab(0.8, 1.8)),
+            Shape::Capsule(Capsule::standing(1.0, 2.0)),
+            Shape::Box(Aabb::of_prefab([2.0, 1.5, 3.0])),
+        ];
+        let (mut met, mut skipped) = (0, 0);
+        for round in 0..40_000 {
+            let speed = unit() * 60.0;
+            let mut flight = Flight {
+                origin: [unit(), unit() * 4.0, unit()].map(|axis| axis * 5.0),
+                velocity: unit_way(&mut unit).map(|axis| axis * speed),
+                gravity: if round % 2 == 0 { 0.0 } else { -40.0 * unit() },
+                life: 3.0,
+                steps: (unit() * 60.0) as u32,
+                ..flight(unit())
+            };
+            let ahead = flight.swept() + unit() * 0.1;
+            let ball = flight.ball(ahead).unwrap();
+            // Half the bodies about where the flight is, half anywhere about it.
+            let spread = if round % 4 < 2 { 5.0 } else { 40.0 };
+            let feet = [0, 1, 2].map(|axis| ball.0[axis] + (unit() - 0.5) * spread);
+            let target = Target {
+                entity: EntityId(1),
+                feet,
+                yaw: 0.0,
+                scale: 1.0,
+                hostile: true,
+                body: Some(Body {
+                    shape: shapes[round % shapes.len()].clone(),
+                    group: 4,
+                    mask: 208,
+                }),
+            };
+            let near = target.body.as_ref().unwrap().may_meet(feet, ball);
+            let mut touched = false;
+            while let Some(step) = flight.next_step(ahead) {
+                touched |= body_contact(&step, &flight, &target).is_some();
+            }
+            assert!(!touched || near, "{flight:?} {target:?}");
+            met += usize::from(touched);
             skipped += usize::from(!near);
         }
         assert!(met > 1_000, "{met} contacts");

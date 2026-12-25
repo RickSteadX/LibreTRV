@@ -404,7 +404,7 @@ impl Registry {
                 particles: String::new(),
                 sound: String::new(),
             };
-            let told = WorldEvent::LootSpawned(made.clone());
+            let told = WorldEvent::LootSpawned(Box::new(made.clone()));
             events.push(Outgoing::new(due.session, told));
             if is_powerup {
                 powerup = Some(made);
@@ -658,7 +658,7 @@ mod tests {
         );
         let cubes: Vec<&LootCube> = (chain[&29].iter())
             .filter_map(|out| match &out.event {
-                WorldEvent::LootSpawned(cube) => Some(cube),
+                WorldEvent::LootSpawned(cube) => Some(&**cube),
                 _ => None,
             })
             .collect();

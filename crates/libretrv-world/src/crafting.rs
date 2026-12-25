@@ -785,7 +785,7 @@ impl Registry {
         let crafted = WorldEvent::Crafted {
             player: entity,
             update,
-            progress,
+            progress: Box::new(progress),
             grants,
         };
         events.extend(owner_and_others(session, crafted, entity, shown, others));

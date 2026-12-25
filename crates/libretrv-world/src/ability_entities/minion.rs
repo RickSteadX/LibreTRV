@@ -312,7 +312,7 @@ impl Sim {
             tags: spawn.tags,
         };
         debug!(entity = %id, prefab = %prefab.path, "minion spawned");
-        let event = WorldEvent::MinionSpawned(view);
+        let event = WorldEvent::MinionSpawned(Box::new(view));
         self.keep_birth(id, &event);
         let mut events: Vec<Outgoing> = told
             .iter()

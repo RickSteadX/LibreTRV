@@ -363,7 +363,7 @@ fn pool_lays_acid_and_snake() {
     let snakes: Vec<&MobView> = to(&told, 1)
         .into_iter()
         .filter_map(|event| match event {
-            WorldEvent::MobSpawned(view) => Some(view),
+            WorldEvent::MobSpawned(view) => Some(&**view),
             _ => None,
         })
         .collect();

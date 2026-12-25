@@ -627,7 +627,7 @@ impl Registry {
                     cube.count,
                     now,
                 );
-                let told = instance.to_all(&WorldEvent::LootCollected(cube.clone()));
+                let told = instance.to_all(&WorldEvent::LootCollected(Box::new(cube.clone())));
                 outcome.events.extend(told);
             }
             for (cube, stack, found) in waiting {
@@ -640,7 +640,7 @@ impl Registry {
                         .events
                         .extend(instance.run_spawns(heard.spawns, now));
                 }
-                let told = instance.to_all(&WorldEvent::LootSpawned(cube.clone()));
+                let told = instance.to_all(&WorldEvent::LootSpawned(Box::new(cube.clone())));
                 outcome.events.extend(told);
                 outcome.waiting.push(cube.clone());
                 let pushed_out = instance.loot_clock().wait(Waiting {

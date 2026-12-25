@@ -246,7 +246,7 @@ fn titan_waves_burst_from_holes() {
         *now += TICK;
         let told = to(&t.registry.tick(*now), 1);
         let born = told.iter().filter_map(|event| match event {
-            WorldEvent::MobSpawned(view) => Some(view.clone()),
+            WorldEvent::MobSpawned(view) => Some((**view).clone()),
             _ => None,
         });
         let mut born: Vec<MobView> = born.collect();

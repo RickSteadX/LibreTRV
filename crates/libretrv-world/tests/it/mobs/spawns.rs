@@ -149,8 +149,7 @@ fn spawned_mobs_reach_late_arrivals() {
     assert_eq!(spawned.mobs, expected);
     let births: Vec<WorldEvent> = expected
         .iter()
-        .cloned()
-        .map(WorldEvent::MobSpawned)
+        .map(|view| WorldEvent::MobSpawned(Box::new(view.clone())))
         .collect();
     for session in [1, 2] {
         assert_eq!(to(&spawned.events, session), births);
@@ -183,12 +182,12 @@ fn spawned_mobs_reach_late_arrivals() {
     assert_eq!(
         to(&shown, 3),
         [
-            WorldEvent::MobSpawned(expected[0].clone()),
+            WorldEvent::MobSpawned(Box::new(expected[0].clone())),
             WorldEvent::MobActivated {
                 mob: EntityId(3),
                 fighting: false,
             },
-            WorldEvent::MobSpawned(expected[1].clone()),
+            WorldEvent::MobSpawned(Box::new(expected[1].clone())),
             WorldEvent::MobActivated {
                 mob: EntityId(5),
                 fighting: false,

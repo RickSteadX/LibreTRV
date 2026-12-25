@@ -9,7 +9,9 @@ use libretrv_content::kiwi::Cell;
 
 use crate::block::{Block, BlockCatalog};
 use crate::block_kinds::{self, CellClass};
-use crate::columns::{ColumnClasses, ColumnTerrain, PROTECTED_CELL_BIT, block_cell, column_origin};
+use crate::columns::{
+    COLUMN_EDGE, ColumnClasses, ColumnTerrain, PROTECTED_CELL_BIT, block_cell, column_origin,
+};
 use crate::cornerstone::Plots;
 use crate::edits::EditLayer;
 use crate::events::EntityId;
@@ -395,13 +397,14 @@ impl<'a> Blocks<'a> {
     }
 
     /// A reader of [`Blocks::class_at`] for many reads, a walk's. It holds the classes of the
-    /// column it last read, and whether a cornerstone or a server change stands in it. So a read
-    /// in the same column asks only the edits and the kept classes.
+    /// columns it last read, and whether a cornerstone, a server change or an edit stands in
+    /// each. So a read in the same columns asks only the kept classes, and the edits where some
+    /// stand.
     #[must_use]
     pub fn class_reader(&self) -> ClassReader<'_, 'a> {
         ClassReader {
             blocks: self,
-            column: None,
+            columns: [const { None }; 4],
         }
     }
 
@@ -496,40 +499,61 @@ impl Terrain for Blocks<'_> {
 /// [`Blocks::class_reader`]'s reader.
 pub struct ClassReader<'b, 'a> {
     blocks: &'b Blocks<'a>,
-    /// The column last read: its origin, its kept classes, and whether a cornerstone or a server
-    /// change stands in it.
-    column: Option<([i32; 2], Option<Arc<ColumnClasses>>, bool)>,
+    /// The columns last read, each where the last bits of its place say, so that a walk over the
+    /// corner of four keeps them all.
+    columns: [Option<ReadColumn>; 4],
+}
+
+/// A column a [`ClassReader`] read.
+struct ReadColumn {
+    origin: [i32; 2],
+    /// Its kept classes, `None` where none are or a cornerstone or a server change stands in it.
+    classes: Option<Arc<ColumnClasses>>,
+    /// Whether an edit may stand in it.
+    edited: bool,
+}
+
+impl ReadColumn {
+    /// The kept class of the cell at `pos`, which it holds; `None` where `blocks` say it.
+    fn class_at(&self, blocks: &Blocks<'_>, pos: BlockPos) -> Option<CellClass> {
+        let classes = self.classes.as_ref()?;
+        if self.edited && blocks.edits.get(pos).is_some() {
+            return None;
+        }
+        classes.at(self.origin, pos)
+    }
 }
 
 impl ClassReader<'_, '_> {
-    /// The class [`Blocks::class_at`] gives at `pos`.
-    pub fn class_at(&mut self, pos: BlockPos) -> CellClass {
-        let origin = column_origin(pos.x, pos.z);
+    /// The column of the block column `x`, `z`, read now where it is not held.
+    fn column(&mut self, x: i32, z: i32) -> &ReadColumn {
+        let origin = column_origin(x, z);
         let blocks = self.blocks;
-        if self.column.as_ref().is_some_and(|(at, ..)| *at != origin) {
-            self.column = None;
+        let slot = origin.map(|v| (v / COLUMN_EDGE) as usize & 1);
+        let held = &mut self.columns[slot[0] * 2 + slot[1]];
+        if held.as_ref().is_some_and(|held| held.origin != origin) {
+            *held = None;
         }
-        let (_, classes, layered) = self.column.get_or_insert_with(|| {
-            let terrain = blocks.generator.columns();
-            let layered = blocks
-                .plots
-                .at(pos)
-                .is_some_and(|plot| plot.cornerstone.is_some())
+        held.get_or_insert_with(|| {
+            let plot = blocks.plots.at(BlockPos::new(x, 0, z));
+            let layered = plot.is_some_and(|plot| plot.cornerstone.is_some())
                 || blocks.transient.in_column(origin).next().is_some()
                 || blocks.layer.holds_column(origin);
-            (
+            // Read even where it is layered: a walk's first read of a column keeps its classes.
+            let classes = (blocks.generator.columns()).and_then(|terrain| terrain.classes(origin));
+            ReadColumn {
                 origin,
-                terrain.and_then(|terrain| terrain.classes(origin)),
-                layered,
-            )
-        });
-        let kept = classes
-            .as_ref()
-            .filter(|_| !*layered && blocks.edits.get(pos).is_none());
-        match kept.and_then(|classes| classes.at(origin, pos)) {
-            Some(class) => class,
-            None => blocks.class_at(pos),
-        }
+                classes: classes.filter(|_| !layered),
+                edited: blocks.edits.near_column(origin),
+            }
+        })
+    }
+
+    /// The class [`Blocks::class_at`] gives at `pos`.
+    pub fn class_at(&mut self, pos: BlockPos) -> CellClass {
+        let blocks = self.blocks;
+        let kept = self.column(pos.x, pos.z).class_at(blocks, pos);
+        kept.unwrap_or_else(|| blocks.class_at(pos))
     }
 }
 
@@ -548,16 +572,41 @@ impl crate::walks::WalkCells for ClassReader<'_, '_> {
             .then(|| self.class_at(pos).collides())
     }
 
-    /// The shown cell's kind is read only where the column's kept classes, which a class read
-    /// keeps, do not give its cell or say it holds none that refuses.
+    /// The column is looked up once for all of them.
+    fn free_cells(&mut self, [x, y, z]: [i32; 3], count: i32) -> u128 {
+        let blocks = self.blocks;
+        let (min, max) = (blocks.bounds.min(), blocks.bounds.max());
+        if !(min[0]..=max[0]).contains(&x) || !(min[2]..=max[2]).contains(&z) {
+            return 0;
+        }
+        let column = self.column(x, z);
+        let inside = |y: i32| (min[1]..=max[1]).contains(&y);
+        if let Some(classes) = column.classes.as_deref().filter(|_| !column.edited)
+            && inside(y)
+            && inside(y + count - 1)
+            && let [Ok(dx), Ok(y), Ok(dz)] =
+                [x - column.origin[0], y, z - column.origin[1]].map(usize::try_from)
+            && let Some(free) = classes.free_cells(dx, y, dz, count as usize)
+        {
+            return free;
+        }
+        let class = |y: i32| {
+            let pos = BlockPos::new(x, y, z);
+            let kept = column.class_at(blocks, pos);
+            kept.unwrap_or_else(|| blocks.class_at(pos))
+        };
+        let free = |&k: &i32| inside(y + k) && !class(y + k).walk_solid();
+        (0..count).filter(free).fold(0, |bits, k| bits | 1 << k)
+    }
+
+    /// The shown cell's kind is read only where the column's kept classes do not give its cell or
+    /// say it holds none that refuses.
     fn refuses_walk(&mut self, [x, y, z]: [i32; 3]) -> bool {
-        let pos = BlockPos::new(x, y, z);
-        self.class_at(pos);
-        let kept = self.blocks.edits.get(pos).is_none()
-            && matches!(&self.column, Some((_, Some(classes), false)) if !classes.refuses_walk());
-        !kept
-            && (self.blocks.shown_cell(pos))
-                .is_some_and(|cell| block_kinds::refuses_walk(cell.kind))
+        let (blocks, pos) = (self.blocks, BlockPos::new(x, y, z));
+        let column = self.column(x, z);
+        let kept = blocks.edits.get(pos).is_none()
+            && (column.classes.as_ref()).is_some_and(|classes| !classes.refuses_walk());
+        !kept && (blocks.shown_cell(pos)).is_some_and(|cell| block_kinds::refuses_walk(cell.kind))
     }
 }
 

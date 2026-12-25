@@ -79,7 +79,7 @@ impl Sim {
                     particles: String::new(),
                     sound: drop.sound.clone(),
                 };
-                events.extend(self.to_all(&WorldEvent::LootSpawned(cube.clone())));
+                events.extend(self.to_all(&WorldEvent::LootSpawned(Box::new(cube.clone()))));
                 self.pickups.push(Pickup {
                     cube,
                     owner: session,

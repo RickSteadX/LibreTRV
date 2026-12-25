@@ -287,8 +287,21 @@ impl Sim {
     /// `event` to every player present, but an event about a mob to those shown it, and one about
     /// what a mob's chain cast to those told of its birth (`super::sight`).
     pub(crate) fn to_all(&self, event: &WorldEvent) -> Vec<Outgoing> {
+        let mut events = Vec::with_capacity(self.players.len());
+        self.tell(event, &mut events);
+        events
+    }
+
+    /// Each of `events` as [`Sim::to_all`] sends it, in order.
+    pub(crate) fn to_all_each(&self, events: &[WorldEvent]) -> Vec<Outgoing> {
+        let mut told = Vec::with_capacity(self.players.len());
+        events.iter().for_each(|event| self.tell(event, &mut told));
+        told
+    }
+
+    /// `event` as [`Sim::to_all`] sends it, after `events`.
+    pub(crate) fn tell(&self, event: &WorldEvent, events: &mut Vec<Outgoing>) {
         use super::sight::Audience;
-        let players = self.players.keys().copied();
         let audience = self.audience(event);
         let told = |to: &SessionId| match audience {
             Audience::All => true,
@@ -296,15 +309,8 @@ impl Sim {
             Audience::Told(told) => told.contains(to),
             Audience::Owner(owner) => *to == owner,
         };
-        players
-            .filter(told)
-            .map(|to| Outgoing::new(to, event.clone()))
-            .collect()
-    }
-
-    /// Each of `events` as [`Sim::to_all`] sends it, in order.
-    pub(crate) fn to_all_each(&self, events: &[WorldEvent]) -> Vec<Outgoing> {
-        events.iter().flat_map(|event| self.to_all(event)).collect()
+        let players = self.players.keys().copied().filter(told);
+        events.extend(players.map(|to| Outgoing::new(to, event.clone())));
     }
 
     /// Adds `player` of `session` with `vitals`: its entity's birth ([`Birth::Player`]) and its

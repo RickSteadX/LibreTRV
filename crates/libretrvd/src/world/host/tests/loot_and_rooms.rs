@@ -26,7 +26,7 @@ fn loot_cubes_match_official() {
     };
     // One frame: the spawn, the toss and the collection.
     let frames = f.host.encode(
-        &WorldEvent::LootCollected(cube.clone()),
+        &WorldEvent::LootCollected(Box::new(cube.clone())),
         SessionId(1),
         &Default::default(),
         None,
@@ -50,7 +50,7 @@ fn loot_cubes_match_official() {
         ..cube.clone()
     };
     let spawned = f.host.encode(
-        &WorldEvent::LootSpawned(waiting.clone()),
+        &WorldEvent::LootSpawned(Box::new(waiting.clone())),
         SessionId(1),
         &Default::default(),
         None,
@@ -68,7 +68,7 @@ fn loot_cubes_match_official() {
         ..cube.clone()
     };
     let spawned = f.host.encode(
-        &WorldEvent::LootSpawned(drop),
+        &WorldEvent::LootSpawned(Box::new(drop)),
         SessionId(1),
         &Default::default(),
         None,
@@ -98,7 +98,7 @@ fn loot_cubes_match_official() {
         .encode(&elsewhere, SessionId(1), &Default::default(), None);
     assert!(none.is_empty());
     let spawned = f.host.encode(
-        &WorldEvent::LootSpawned(raised),
+        &WorldEvent::LootSpawned(Box::new(raised)),
         SessionId(1),
         &Default::default(),
         None,

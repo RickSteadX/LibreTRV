@@ -11,8 +11,8 @@ use libretrv_store::{WorldId, WorldKind};
 
 use crate::adventure::sky::AIR_CURRENT;
 use crate::block::{Block, BlockCatalog};
-use crate::block_kinds;
-use crate::columns::{NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT};
+use crate::block_kinds::{self, CellClass};
+use crate::columns::{NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT, column_origin};
 use crate::events::{BlockChange, Outgoing};
 use crate::geom::BlockPos;
 use crate::guard;
@@ -98,6 +98,26 @@ fn natural(blocks: &BlockCatalog, (kind, value): (u16, u32)) -> Option<Block> {
 }
 
 impl Instance {
+    /// Whether the cell at `pos` may turn on `roll` by the classes its terrain keeps
+    /// ([`CellClass`]): grass turns under a cell that stops a player, at the first of `rates`, and
+    /// dirt under air, at the second. Most draws end here, with no cell of the ground made; a
+    /// column whose classes are not kept says nothing.
+    fn may_turn(&self, pos: BlockPos, roll: f64, (to_dirt, to_grass): (f64, f64)) -> bool {
+        let terrain = self.column_terrain();
+        if !terrain.is_some_and(|terrain| terrain.has_classes(column_origin(pos.x, pos.z))) {
+            return true;
+        }
+        let blocks = self.blocks();
+        if blocks.class_at(pos) != CellClass::WalkSolid {
+            return false;
+        }
+        match blocks.class_at(BlockPos::new(pos.x, pos.y + 1, pos.z)) {
+            CellClass::WalkSolid | CellClass::PlayersOnly => roll < to_dirt,
+            CellClass::Free => roll < to_grass,
+            CellClass::BulletsOnly => false,
+        }
+    }
+
     /// The grass and dirt tick at `now`, when it is due: what turned, told to every
     /// player present.
     pub(crate) fn tick_turf(&mut self, now: Instant) -> Vec<Outgoing> {
@@ -143,6 +163,9 @@ impl Instance {
                     (z + r * a.sin()).floor() as i32,
                 );
                 let roll = f64::from(self.turf.unit()) * most;
+                if !self.may_turn(pos, roll, (tuning.to_dirt, tuning.to_grass)) {
+                    continue;
+                }
                 let Some(cell) = self.cell_at(pos, open) else {
                     continue;
                 };
@@ -194,6 +217,12 @@ mod tests {
         assert_eq!(turned(GRASS, 9), Some((DIRT, 8)));
         assert_eq!(turned(DIRT, 8), Some((GRASS, 9)));
         assert_eq!(turned(GRASS, 0), Some((DIRT, 0)));
+        // What `Instance::may_turn` rests on.
+        let classes = [GRASS, DIRT, AIR].map(CellClass::of);
+        assert_eq!(
+            classes,
+            [CellClass::WalkSolid, CellClass::WalkSolid, CellClass::Free]
+        );
         // Stone and an unpaired grass turn into nothing.
         assert_eq!(turned(3, 9), None);
         assert_eq!(turned(GRASS, 999), None);

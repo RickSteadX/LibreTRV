@@ -1656,7 +1656,7 @@ fn summon(registry: &mut Registry, now: Instant) -> Vec<MobView> {
     let summoned = registry.use_skulls(SessionId(1), None, now).unwrap();
     let told = to(&summoned, 1).into_iter();
     let born = told.filter_map(|event| match event {
-        WorldEvent::MobSpawned(mob) => Some(mob),
+        WorldEvent::MobSpawned(mob) => Some(*mob),
         _ => None,
     });
     born.collect()
@@ -2294,7 +2294,7 @@ fn key_opens_vault_once() {
     };
     let locks = |events: &[Outgoing]| -> Vec<libretrv_world::locks::Lock> {
         let changed = to(events, 1).into_iter().filter_map(|event| match event {
-            WorldEvent::LockChanged { lock, .. } => Some(lock),
+            WorldEvent::LockChanged { lock, .. } => Some(*lock),
             _ => None,
         });
         changed.collect()

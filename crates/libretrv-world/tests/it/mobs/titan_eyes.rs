@@ -82,7 +82,7 @@ fn titan_tears_burst_on_landing() {
     let ((landing, bob), woe) = (first.unwrap(), content.keys.get(creature, "woe").unwrap());
     let born = |end: &str| -> Vec<(f32, &libretrv_world::ability_entities::AbilityEntityView)> {
         let born = seen.iter().filter_map(|(at, event)| match event {
-            WorldEvent::AbilityEntitySpawned(view) => Some((*at, view)),
+            WorldEvent::AbilityEntitySpawned(view) => Some((*at, &**view)),
             _ => None,
         });
         born.filter(|(_, view)| view.prefab.ends_with(end))

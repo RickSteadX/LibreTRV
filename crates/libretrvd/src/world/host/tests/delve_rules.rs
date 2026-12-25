@@ -612,7 +612,7 @@ fn birth_adds_ride_in_activation() {
             fighting: false,
         };
         vec![
-            Outgoing::new(session, WorldEvent::MobSpawned(view)),
+            Outgoing::new(session, WorldEvent::MobSpawned(Box::new(view))),
             add(
                 entity + 4,
                 EffectMap::F0,

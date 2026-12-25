@@ -545,7 +545,7 @@ fn uber_boss_wears_mod_ability() {
     told.extend(to(&t.registry.tick(later + TICK), 1));
     let children: Vec<MobView> = (told.into_iter())
         .filter_map(|event| match event {
-            WorldEvent::MobSpawned(view) if view.kind == data.mob(small).name => Some(view),
+            WorldEvent::MobSpawned(view) if view.kind == data.mob(small).name => Some(*view),
             _ => None,
         })
         .collect();

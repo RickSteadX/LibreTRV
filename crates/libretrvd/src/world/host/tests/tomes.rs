@@ -114,7 +114,7 @@ fn quest_end_pays_tome_charge() {
                 chest: Some(chest),
             };
             let ended = WorldEvent::KillQuestEnded {
-                quest: quest.clone(),
+                quest: Box::new(quest.clone()),
                 granted: [0.5, 0.0, -0.5],
             };
             [Outgoing::new(session, done), Outgoing::new(session, ended)]
