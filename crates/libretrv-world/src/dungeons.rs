@@ -158,8 +158,8 @@ impl FilePieces {
         }
     }
 
-    /// Drops every piece kept: after startup's lair links, which read many a piece no world
-    /// may place.
+    /// Drops every piece kept: after a step of the start that reads many a piece no world may
+    /// place.
     pub fn forget(&self) {
         *self.cache() = PieceCache::default();
     }
@@ -535,6 +535,8 @@ pub fn assemble_with_stats(kit: &Kit, seed: u64) -> (Option<Layout>, AssemblySta
     let facing = u8::try_from(assembly.draws.next() % 4).unwrap_or(0);
     let found = assembly.fill(0, [0, 0, 0], facing);
     let stats = assembly.stats;
+    // A world keeps the layout of each of its dungeons.
+    assembly.placed.shrink_to_fit();
     let layout = Layout {
         placed: assembly.placed,
         queries: stats.queries,
@@ -1812,6 +1814,7 @@ fn packed(cells: Vec<(i32, Option<Cell>)>) -> CellColumn {
 fn rising<T>(cells: impl IntoIterator<Item = (i32, T)>) -> Vec<(i32, T)> {
     let mut cells: Vec<(i32, T)> = cells.into_iter().collect();
     cells.sort_unstable_by_key(|(y, _)| *y);
+    cells.shrink_to_fit();
     cells
 }
 

@@ -1,6 +1,7 @@
 //! Timing of the text keys in the animations a creature is asked to play.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::Install;
 use crate::granny::gsf::{self, AnimationSet, Source};
@@ -62,8 +63,9 @@ pub struct Clip {
     /// the time in seconds from the animation's start and the event, in time order.
     pub keys: Vec<(f32, String)>,
     /// For a standalone creature, the paths of the bones it follows through this animation (as
-    /// for a swing, [`CreatureKeys::load`]), without the [`Clip::drift`].
-    pub bones: BTreeMap<String, Vec<SwingSample>>,
+    /// for a swing, [`CreatureKeys::load`]), without the [`Clip::drift`]. Creatures of one rig
+    /// share theirs.
+    pub bones: BTreeMap<String, Arc<[SwingSample]>>,
     /// For a standalone creature, how far its root bone moves over the animation on the ground
     /// (x, z), in model units.
     pub drift: [f32; 2],
@@ -267,8 +269,10 @@ impl CreatureKeys {
         let keyed: Vec<&Prefab> = (prefabs.iter())
             .filter(|prefab| !prefab.text_keys.is_empty() || own(prefab))
             .collect();
+        let paths = Followed::default();
         let read = share_out(&keyed, |creature| {
-            Self::of(install, prefabs, &states, creature, own(creature))
+            let paths = own(creature).then_some(&paths);
+            Self::of(install, prefabs, &states, creature, paths)
         });
         let mut table = Self::default();
         for one in read.into_iter().flatten() {
@@ -323,8 +327,9 @@ impl CreatureKeys {
         prefabs: &Prefabs,
         states: &BTreeSet<&str>,
         creature: &Prefab,
-        own: bool,
+        own: Option<&Followed>,
     ) -> Option<Self> {
+        let (paths, own) = (own, own.is_some());
         let rig = creature.rig.as_ref()?;
         let set = install.animation_set(&rig.set).ok()?;
         let mut read = Self::default();
@@ -368,7 +373,14 @@ impl CreatureKeys {
                     .insert((creature.path.clone(), bone.to_owned()), sample);
             }
         }
-        let own = skeleton.as_deref().map(|skeleton| (skeleton, &bones));
+        let own = (skeleton.as_deref())
+            .zip(paths)
+            .map(|(skeleton, read)| Own {
+                rig: &rig.skeleton,
+                skeleton,
+                bones: &bones,
+                read,
+            });
         let standing = own.iter().flat_map(|_| [MOVE_STATE, IDLE_STATE]);
         for state in states.union(&uses).copied().chain(standing) {
             if own.is_some() && uses.contains(state) && set.files(state).is_empty() {
@@ -661,7 +673,7 @@ fn chain(set: &AnimationSet, state: &str) -> Option<Vec<String>> {
 
 /// What `state` of `set` plays, its animations as [`chain`] gives them. Their events
 /// among `keys` and `control` ([`CHANNEL`], [`INTERRUPTIBLE`], [`LEAP_EVENTS`]) are kept. For a
-/// creature of its own (`own`: its skeleton and the bones to follow), it also keeps its turning
+/// creature of its own (`own`), it also keeps its turning
 /// and pace, and those bones' paths. `None` when the set lacks it or an animation of it cannot be
 /// read. [`KeyTimes::keyed`] tells whether one holds a key or a path.
 fn played(
@@ -669,7 +681,7 @@ fn played(
     set: &AnimationSet,
     state: &str,
     (keys, control): (&[TextKey], &[&str]),
-    own: Option<(&Skeleton, &BTreeMap<&str, usize>)>,
+    own: Option<Own<'_>>,
 ) -> Option<KeyTimes> {
     let mut clips = Vec::new();
     for path in chain(set, state)? {
@@ -685,18 +697,8 @@ fn played(
                     .iter()
                     .any(|key| key.key.eq_ignore_ascii_case(&event.text))
         });
-        let drift = own.map_or([0.0; 2], |(skeleton, _)| root_drift(skeleton, &animation));
-        let bones = own.map(|(skeleton, bones)| {
-            let at: Vec<usize> = bones.values().copied().collect();
-            let mut paths = paths(skeleton, &animation, &at);
-            for step in paths.iter_mut().flatten() {
-                let share = step.time / duration.max(f32::EPSILON);
-                step.position[0] -= drift[0] * share;
-                step.position[2] -= drift[1] * share;
-            }
-            let names = bones.keys().map(|&bone| bone.to_owned());
-            names.zip(paths).collect()
-        });
+        let drift = own.map_or([0.0; 2], |own| root_drift(own.skeleton, &animation));
+        let bones = own.map(|own| own.paths(&path, &animation, drift));
         clips.push(Clip {
             duration,
             keys: keyed
@@ -707,6 +709,53 @@ fn played(
         });
     }
     Some(KeyTimes { clips })
+}
+
+/// The bone paths read so far, by skeleton, animation and bone. Creatures share rigs: the install's
+/// follow each path five times over.
+type Followed = Mutex<HashMap<[String; 3], Arc<[SwingSample]>>>;
+
+/// A standalone creature as its states are read: its skeleton, by name too, and the bones to follow.
+#[derive(Clone, Copy)]
+struct Own<'a> {
+    rig: &'a str,
+    skeleton: &'a Skeleton,
+    bones: &'a BTreeMap<&'a str, usize>,
+    read: &'a Followed,
+}
+
+impl Own<'_> {
+    /// The paths of its bones through `animation`, the install's `file`, less the root's `drift`.
+    fn paths(
+        &self,
+        file: &str,
+        animation: &Animation,
+        drift: [f32; 2],
+    ) -> BTreeMap<String, Arc<[SwingSample]>> {
+        let key = |bone: &str| [self.rig, file, bone].map(str::to_owned);
+        let read = || self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut held, mut new) = (BTreeMap::new(), Vec::new());
+        for (&bone, &at) in self.bones {
+            match read().get(&key(bone)) {
+                Some(path) => _ = held.insert(bone.to_owned(), Arc::clone(path)),
+                None => new.push((bone, at)),
+            }
+        }
+        if new.is_empty() {
+            return held;
+        }
+        let at: Vec<usize> = new.iter().map(|&(_, at)| at).collect();
+        for ((bone, _), mut path) in new.into_iter().zip(paths(self.skeleton, animation, &at)) {
+            for step in &mut path {
+                let share = step.time / animation.duration.max(f32::EPSILON);
+                step.position[0] -= drift[0] * share;
+                step.position[2] -= drift[1] * share;
+            }
+            let path = Arc::clone(read().entry(key(bone)).or_insert_with(|| path.into()));
+            held.insert(bone.to_owned(), path);
+        }
+        held
+    }
 }
 
 /// How far `animation` moves `skeleton`'s root, its first bone of no parent, on the ground (x, z)

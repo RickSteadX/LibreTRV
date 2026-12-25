@@ -450,6 +450,9 @@ pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
         })
         .collect();
     out.objects = objects;
+    // The pieces read are kept, millions of cells of them.
+    out.cells.shrink_to_fit();
+    out.carves.shrink_to_fit();
     out
 }
 

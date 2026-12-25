@@ -209,7 +209,7 @@ fn clip(
 /// A hex cell's warped outline ([`outline`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Outline {
-    points: Vec<[f32; 2]>,
+    points: Box<[[f32; 2]]>,
     /// The box of its points, a block wider each way: no position past it is held.
     low: [f64; 2],
     high: [f64; 2],
@@ -224,6 +224,7 @@ impl Outline {
                 high[axis] = high[axis].max(v + 1.0);
             }
         }
+        let points = points.into_boxed_slice();
         Self { points, low, high }
     }
 

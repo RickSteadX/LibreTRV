@@ -410,7 +410,7 @@ async fn credits_buy_eleven_chaos_chests_once() {
     let chest = ItemDef {
         category: "Items".into(),
         stackable: true,
-        lockbox: Some(lockbox),
+        lockbox: Some(Box::new(lockbox)),
         ..ItemDef::new(CHAOS_CHEST)
     };
     let ore = ItemDef {
@@ -589,7 +589,7 @@ async fn pack_harness(data: StoreData) -> Harness {
     let crystal = ItemDef {
         category: "Items".into(),
         stackable: true,
-        lockbox: Some(lockbox),
+        lockbox: Some(Box::new(lockbox)),
         ..ItemDef::new(CRYSTAL)
     };
     let filler = ItemDef {

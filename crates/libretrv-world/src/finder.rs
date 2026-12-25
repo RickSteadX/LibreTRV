@@ -188,7 +188,7 @@ mod tests {
         let gem = |path: &str| ItemDef {
             item_type: item_type::GEM,
             name_key: "$zq_water_gem".into(),
-            gem: Some(Gem {
+            gem: Some(Box::new(Gem {
                 tier: 1,
                 colours: vec![1],
                 class: -1,
@@ -196,7 +196,7 @@ mod tests {
                 pool: Vec::new(),
                 more: Vec::new(),
                 augments: Vec::new(),
-            }),
+            })),
             ..ItemDef::new(path)
         };
         let items = ItemCatalog::from_items(vec![

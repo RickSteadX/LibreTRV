@@ -2488,10 +2488,10 @@ fn heap_fixture_with(
         ..ItemDef::new(path)
     };
     let heap = ItemDef {
-        lockbox: Some(Lockbox {
+        lockbox: Some(Box::new(Lockbox {
             rules: vec![free],
             tiers,
-        }),
+        })),
         ..stack(HEAP)
     };
     let compost = stack("item/crafting/gardening/concentrated_compost");

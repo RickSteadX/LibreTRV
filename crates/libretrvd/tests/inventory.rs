@@ -93,7 +93,7 @@ fn content() -> Arc<WorldContent> {
     });
     items.push(ItemDef {
         category: "Items".into(),
-        gem: Some(Gem {
+        gem: Some(Box::new(Gem {
             tier: GEM_TIER,
             colours: Vec::new(),
             class: -1,
@@ -107,7 +107,7 @@ fn content() -> Arc<WorldContent> {
                 .to_vec(),
             more: Vec::new(),
             augments: Vec::new(),
-        }),
+        })),
         ..ItemDef::new(GEM)
     });
     let placeholder = libretrvd::world::tables::placeholder();

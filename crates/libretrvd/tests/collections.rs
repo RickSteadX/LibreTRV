@@ -37,11 +37,11 @@ fn bonus_content() -> Arc<libretrv_world::WorldContent> {
     let placeholder = libretrvd::world::tables::placeholder();
     let mut items = placeholder.items.items.clone();
     items.push(ItemDef {
-        collection_bonus: Some(CollectionBonus {
+        collection_bonus: Some(Box::new(CollectionBonus {
             modifiers: Vec::new(),
             power_rank_key: 500,
             power_rank_label: "zq_dragon_powerrank".into(),
-        }),
+        })),
         ..ItemDef::new(&mount(2))
     });
     let mut ranks = placeholder.power_ranks.clone();

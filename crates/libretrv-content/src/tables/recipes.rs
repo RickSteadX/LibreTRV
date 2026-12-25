@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::catalog::{float, int, objects, strings, text};
+use super::catalog::{float, int, objects, read_list, strings, text};
 use super::effects::{boolean, prefab_key};
 use super::enums::repeat_increase_type;
 use crate::binfab::{self, Field, Object, Value};
@@ -263,8 +263,8 @@ impl Recipe {
         let root = merged(data);
         Self {
             id: String::new(),
-            inputs: objects(&root, 0).map(RecipeItem::read).collect(),
-            results: objects(&root, 1).map(RecipeItem::read).collect(),
+            inputs: read_list(&root, 0, RecipeItem::read),
+            results: read_list(&root, 1, RecipeItem::read),
             seconds: float(&root, 2).unwrap_or_default(),
             needs_station: boolean(&root, 3, false),
             needs_unlock: boolean(&root, 5, false),

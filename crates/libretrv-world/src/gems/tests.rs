@@ -18,7 +18,7 @@ fn gem(path: &str, tier: i64) -> ItemDef {
     };
     ItemDef {
         item_type: item_type::GEM,
-        gem: Some(Gem {
+        gem: Some(Box::new(Gem {
             tier,
             colours: vec![1],
             class: -1,
@@ -33,7 +33,7 @@ fn gem(path: &str, tier: i64) -> ItemDef {
             ],
             more: Vec::new(),
             augments: Vec::new(),
-        }),
+        })),
         ..ItemDef::new(path)
     }
 }

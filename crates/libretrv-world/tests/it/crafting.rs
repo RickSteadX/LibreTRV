@@ -1133,10 +1133,10 @@ fn vault_open_holding(
     let tiers = ["common", "uncommon", "rare"].map(|tier| format!("lockbox_gearcrafting_{tier}"));
     let vault = ItemDef {
         category: "Items".into(),
-        lockbox: Some(Lockbox {
+        lockbox: Some(Box::new(Lockbox {
             rules: vec![free],
             tiers,
-        }),
+        })),
         ..ItemDef::new(VAULT)
     };
     let pieces = VAULT_SLOTS.map(|(path, kind, slot, _)| equipment(path, kind, slot));

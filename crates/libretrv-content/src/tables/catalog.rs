@@ -619,7 +619,7 @@ pub struct ItemDef {
     /// 0x100: gear's rolls and level.
     pub gear: Option<Gear>,
     /// 0x1BA field 0: the look the item was made with.
-    pub appearance: Option<Appearance>,
+    pub appearance: Option<Box<Appearance>>,
     /// 0x9A field 0: an ally's NPC prefab (`collections/pet/<name>_npc`).
     pub ally_npc: Option<String>,
     /// 0xA0 section 1 field 3: the abilities a conveyance gives its rider, prefab paths
@@ -645,9 +645,9 @@ pub struct ItemDef {
     /// `item/consumable/donation/*` prefabs).
     pub use_effects: Vec<String>,
     /// 0x2E2: what owning the collectable grants.
-    pub collection_bonus: Option<CollectionBonus>,
+    pub collection_bonus: Option<Box<CollectionBonus>>,
     /// 0x2D2: a gem's tier, colours, class and level.
-    pub gem: Option<Gem>,
+    pub gem: Option<Box<Gem>>,
     /// 0x1BE field 8: the recipes the item teaches, the keys of its collectables of kind Recipe
     /// (602 items of 103-457, 827 keys, 794 of them distinct).
     pub teaches: Vec<String>,
@@ -658,7 +658,7 @@ pub struct ItemDef {
     /// the Golden Dragon Effigy's text says one of its dragons).
     pub unlock_one: bool,
     /// 0x1BE fields 5 to 7: a stash's draw.
-    pub random_unlock: Option<RandomUnlock>,
+    pub random_unlock: Option<Box<RandomUnlock>>,
     /// 0x1DE: what its player must meet to use it (the gardening tomes' profession).
     pub requirements: Vec<Requirement>,
     /// 0x170 section 1 field 0: how long its use channels, in seconds (a key's, 2.0).
@@ -679,7 +679,7 @@ pub struct ItemDef {
     /// 0x2DE: a booster's data.
     pub booster: Option<Booster>,
     /// 0x1E2: a lockbox's rules and tags.
-    pub lockbox: Option<Lockbox>,
+    pub lockbox: Option<Box<Lockbox>>,
     /// 0x19E section 1 field 0: the club a Club Card makes.
     pub club_card: Option<ClubType>,
     /// 0x152 section 1 field 0: the objective a terraformer turns a club world's zone into.
@@ -705,7 +705,7 @@ pub struct ItemDef {
     /// `item/reliquary/*` prefabs: 15 to 500).
     pub reliquary: Option<u32>,
     /// 0x364, or 0x386 section 0: an egg's or a reliquary's loot timer ([`super::LootTimer`]).
-    pub timer: Option<super::LootTimer>,
+    pub timer: Option<Box<super::LootTimer>>,
     /// 0x37A: an Accelerite's time reduction ([`super::Hastener`]).
     pub hastener: Option<super::Hastener>,
     /// 0x256 fields 0 and 1: a badge prefab's group and rank ([`super::BadgeTable`]).
@@ -714,7 +714,7 @@ pub struct ItemDef {
     /// the power rank modifier's label empty. `None` when it grants nothing (the authority's
     /// `FUN_14064ded0` with `FUN_14060fa20` and `FUN_14060f470`). 103-475: the eight Dragon
     /// Ascension tops, each `Dragon`, 500.
-    pub badge_bonus: Option<CollectionBonus>,
+    pub badge_bonus: Option<Box<CollectionBonus>>,
     /// 0x25A section 1 fields 0 and 1: the dragon a soul counts for and the souls it adds
     /// (the 16 `item/dragon/soul_*`).
     pub dragon_soul: Option<(i64, i64)>,
@@ -723,12 +723,12 @@ pub struct ItemDef {
     /// The titles its use gives ([`TITLE_ITEM_COMPONENT`]).
     pub title_item: Option<TitleItem>,
     /// 0x1F0: a broadcast item, a phone.
-    pub broadcast: Option<BroadcastItem>,
+    pub broadcast: Option<Box<BroadcastItem>>,
     /// 0x336: an adventure crystal's adventure, which its use accepts and takes the item.
     /// `FUN_1405f6130`: the local player's begin on an item holding 0x336 requests its offer with
     /// the item's id whatever its 0x62 f23. The branch that destroys it tests f23. The f23-clear
     /// fishing and Good Karma crystals are probably taken too, each sold 1 a day.
-    pub adventure: Option<AdventureSource>,
+    pub adventure: Option<Box<AdventureSource>>,
     /// Sent whole, with an empty path: an item no install prefab holds, which the server makes
     /// (every official ring came so). False for every prefab of the install.
     pub whole: bool,
@@ -882,7 +882,8 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         appearance: component(&entity, 0x1ba, |o| {
             o.get(0).and_then(Value::as_object).map(Appearance::read)
         })
-        .flatten(),
+        .flatten()
+        .map(Box::new),
         ally_npc: component(&entity, 0x9a, |o| text(o, 0)),
         riding_abilities: conveyance
             .as_ref()
@@ -936,7 +937,8 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                 power_rank_key: power_rank.and_then(|p| int(p, 0)).unwrap_or_default(),
                 power_rank_label: power_rank.map(|p| text(p, 1)).unwrap_or_default(),
             }
-        }),
+        })
+        .map(Box::new),
         gem: component(&entity, 0x2d2, |o| Gem {
             tier: int(o, 0).unwrap_or_default(),
             colours: o
@@ -959,7 +961,8 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                         .collect()
                 })
                 .unwrap_or_default(),
-        }),
+        })
+        .map(Box::new),
         teaches: (unlocks.iter())
             .filter(|collectable| collectable.kind == collection_type::RECIPE)
             .map(|collectable| collectable.key.clone())
@@ -977,7 +980,8 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                     .iter()
                     .filter_map(Value::as_zigzag)
                     .collect(),
-            }),
+            })
+            .map(Box::new),
         requirements: entity
             .component(INTERACTION_REQUIREMENT_COMPONENT)
             .map(Requirement::list)
@@ -998,23 +1002,25 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
             chance: float(o, 2).unwrap_or(1.0),
             double: float(o, 1).unwrap_or(1.0),
         }),
-        lockbox: second(LOCKBOX_COMPONENT).map(|lockbox| Lockbox {
-            rules: objects(&lockbox, 0)
-                .map(|rule| UnlockRule {
-                    kind: int(rule, 5).unwrap_or_default(),
-                    tiers: (int(rule, 0).unwrap_or(0), int(rule, 1).unwrap_or(2)),
-                    costs: materials(rule, 3),
-                    step: int(rule, 6).unwrap_or_default(),
-                    patron: int(rule, 7).unwrap_or_default(),
-                })
-                .collect(),
-            tiers: [1, 2, 3].map(|field| {
-                strings(&lockbox, field)
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default()
-            }),
-        }),
+        lockbox: second(LOCKBOX_COMPONENT)
+            .map(|lockbox| Lockbox {
+                rules: objects(&lockbox, 0)
+                    .map(|rule| UnlockRule {
+                        kind: int(rule, 5).unwrap_or_default(),
+                        tiers: (int(rule, 0).unwrap_or(0), int(rule, 1).unwrap_or(2)),
+                        costs: materials(rule, 3),
+                        step: int(rule, 6).unwrap_or_default(),
+                        patron: int(rule, 7).unwrap_or_default(),
+                    })
+                    .collect(),
+                tiers: [1, 2, 3].map(|field| {
+                    strings(&lockbox, field)
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default()
+                }),
+            })
+            .map(Box::new),
         club_card: second(CLUB_CARD_COMPONENT)
             .and_then(|card| ClubType::from_value(int(&card, 0).unwrap_or_default())),
         terraform: second(TERRAFORMER_COMPONENT)
@@ -1047,7 +1053,7 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         reliquary: second(RELIQUARY_COMPONENT)
             .and_then(|own| int(&own, 0))
             .and_then(|required| u32::try_from(required).ok()),
-        timer: super::timed_loot::timer(&entity),
+        timer: super::timed_loot::timer(&entity).map(Box::new),
         hastener: super::timed_loot::hastener(&entity),
         badge: component(&entity, BADGE_COMPONENT, |o| {
             (text(o, 0), int(o, 1).unwrap_or_default())
@@ -1057,7 +1063,8 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
             power_rank_key: int(o, 3).unwrap_or_default(),
             power_rank_label: String::new(),
         })
-        .filter(|bonus| !bonus.is_empty()),
+        .filter(|bonus| !bonus.is_empty())
+        .map(Box::new),
         dragon_soul: second(DRAGON_SOUL_COMPONENT).map(|soul| {
             (
                 int(&soul, 0).unwrap_or_default(),
@@ -1081,10 +1088,11 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                     ..TitleItem::default()
                 })
             }),
-        broadcast: second(BROADCAST_COMPONENT).map(|phone| BroadcastItem::read(&phone)),
+        broadcast: second(BROADCAST_COMPONENT).map(|phone| Box::new(BroadcastItem::read(&phone))),
         adventure: sections(ADVENTURE_SOURCE_COMPONENT)
             .map(|doc| AdventureSource::read(&doc.sections))
-            .filter(|source| !source.pool.is_empty()),
+            .filter(|source| !source.pool.is_empty())
+            .map(Box::new),
         ..identity
     })
 }
@@ -1132,6 +1140,8 @@ impl ItemCatalog {
     pub fn from_items(mut items: Vec<ItemDef>) -> Self {
         items.sort_by(|a, b| folded_cmp(&a.path, &b.path));
         items.dedup_by(|a, b| a.path.eq_ignore_ascii_case(&b.path));
+        // A list grown item by item has room for up to twice as many, at about 1 KB each.
+        items.shrink_to_fit();
         Self { items }
     }
 
@@ -1220,6 +1230,18 @@ pub(super) fn strings(object: &Object<'_>, number: u64) -> Vec<String> {
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect()
+}
+
+/// What `read` makes of each object of a list field, in a list with no room to spare: the tables
+/// hold them for as long as trvd runs, most of one to three elements.
+pub(super) fn read_list<T>(
+    object: &Object<'_>,
+    number: u64,
+    read: impl Fn(&Object<'_>) -> T,
+) -> Vec<T> {
+    let mut list: Vec<T> = objects(object, number).map(read).collect();
+    list.shrink_to_fit();
+    list
 }
 
 /// The objects of a list field: each element's first section.

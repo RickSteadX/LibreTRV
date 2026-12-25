@@ -318,8 +318,8 @@ pub(crate) struct Plot {
     pub(crate) id: EntityId,
     pub(crate) spec: PlotSpec,
     /// Placed and taken by [`Plots::stand`] and [`Plots::take`] alone, which keep the index of
-    /// the standing ones.
-    pub(crate) cornerstone: Option<PlacedCornerstone>,
+    /// the standing ones. Boxed: a world has hundreds of plots and few stand.
+    pub(crate) cornerstone: Option<Box<PlacedCornerstone>>,
 }
 
 impl Plot {
@@ -328,7 +328,7 @@ impl Plot {
             Stage::Building { .. } => PlotState::Building,
             Stage::Ready { .. } => PlotState::Ready,
         };
-        self.cornerstone.as_ref().map_or(PlotState::Free, state)
+        self.cornerstone.as_deref().map_or(PlotState::Free, state)
     }
 }
 
@@ -420,13 +420,14 @@ impl Plots {
 
     /// The cornerstones standing on them.
     pub(crate) fn placed(&self) -> impl Iterator<Item = &PlacedCornerstone> {
-        self.standing().filter_map(|plot| plot.cornerstone.as_ref())
+        self.standing()
+            .filter_map(|plot| plot.cornerstone.as_deref())
     }
 
     pub(crate) fn placed_mut(&mut self) -> impl Iterator<Item = &mut PlacedCornerstone> {
         self.by_origin
             .values_mut()
-            .filter_map(|plot| plot.cornerstone.as_mut())
+            .filter_map(|plot| plot.cornerstone.as_deref_mut())
     }
 
     /// The plot `owner`'s cornerstone stands on.
@@ -441,7 +442,7 @@ impl Plots {
     /// `cornerstone` stands on the plot `id`; nothing for no such plot.
     pub(crate) fn stand(&mut self, id: EntityId, cornerstone: PlacedCornerstone) {
         if let Some(plot) = self.get_mut(id) {
-            plot.cornerstone = Some(cornerstone);
+            plot.cornerstone = Some(Box::new(cornerstone));
             let origin = plot.spec.origin;
             self.standing.insert(origin);
         }
@@ -453,7 +454,7 @@ impl Plots {
         let (id, origin) = (plot.id, plot.spec.origin);
         let cornerstone = plot.cornerstone.take()?;
         self.standing.remove(&origin);
-        Some((id, cornerstone))
+        Some((id, *cornerstone))
     }
 
     /// What the cornerstone standing in the column of `pos` shows there, if it shows it.

@@ -14,6 +14,10 @@ pub const EDGE: i32 = 64;
 pub const SPAN: i32 = EDGE + 2;
 /// Cells of [`SPAN`]^3.
 const CELLS: usize = (SPAN * SPAN * SPAN) as usize;
+/// The edge of a brick of [`Ids`].
+const BRICK: usize = 3;
+/// Bricks along the region's edge, 10,648 in all.
+const BRICKS: usize = SPAN as usize / BRICK;
 /// The index file of the archive.
 pub const INDEX: &str = "delve-rooms.jsonl";
 
@@ -321,17 +325,77 @@ pub struct Template {
     bodies: HashMap<[i32; 3], Arc<[u8]>>,
 }
 
-/// A template's palette ids: a byte a cell, two past 255 pairs.
-enum Ids {
+/// A template's palette ids in bricks of [`BRICK`] cells an edge, each brick the template repeats
+/// held once: a room is mostly solid, open and flat, and comes to a quarter of its cells.
+struct Ids {
+    /// Each brick's place in `held`.
+    bricks: Box<[u16]>,
+    held: Held,
+}
+
+/// The different bricks' ids: a byte a cell, two past 255 pairs.
+enum Held {
     Narrow(Box<[u8]>),
     Wide(Box<[u16]>),
 }
 
 impl Ids {
-    fn get(&self, i: usize) -> Option<usize> {
-        match self {
-            Self::Narrow(ids) => ids.get(i).map(|&id| usize::from(id)),
-            Self::Wide(ids) => ids.get(i).map(|&id| usize::from(id)),
+    /// Cells a brick.
+    const VOLUME: usize = BRICK * BRICK * BRICK;
+
+    /// The brick of the region's cell `cell` ([`inside`]) and its place in the brick.
+    fn split(cell: [usize; 3]) -> (usize, usize) {
+        let brick = index(cell.map(|v| v / BRICK), BRICKS);
+        (brick, index(cell.map(|v| v % BRICK), BRICK))
+    }
+
+    /// The bricks of `cells`, the region's ids by [`slot`].
+    fn new(cells: &[u16]) -> Self {
+        let span = SPAN as usize;
+        let mut held: Vec<u16> = Vec::new();
+        let mut hold = |brick: &[u16]| {
+            held.extend(brick);
+            // At most the region's bricks, some ten thousand: the conversion is exact.
+            (held.len() / Self::VOLUME - 1) as u16
+        };
+        // Most bricks are of one id: those are found by it, the others by their cells.
+        let (mut plain, mut places) = (HashMap::new(), HashMap::new());
+        let mut bricks = vec![0u16; BRICKS * BRICKS * BRICKS];
+        for by in 0..BRICKS {
+            for bz in 0..BRICKS {
+                for bx in 0..BRICKS {
+                    let mut brick = [0u16; Self::VOLUME];
+                    for (at, id) in brick.iter_mut().enumerate() {
+                        let (x, z, y) = (at % BRICK, at / BRICK % BRICK, at / (BRICK * BRICK));
+                        let cell = [bx * BRICK + x, by * BRICK + y, bz * BRICK + z];
+                        *id = cells[index(cell, span)];
+                    }
+                    let first = brick[0];
+                    let place = if brick.iter().all(|&id| id == first) {
+                        *plain.entry(first).or_insert_with(|| hold(&brick))
+                    } else {
+                        *places.entry(brick).or_insert_with(|| hold(&brick))
+                    };
+                    bricks[index([bx, by, bz], BRICKS)] = place;
+                }
+            }
+        }
+        let bricks = bricks.into_boxed_slice();
+        // A byte a cell while the palette fits one (every room but the richest lairs).
+        let narrow: Result<Vec<u8>, _> = held.iter().map(|&id| u8::try_from(id)).collect();
+        let held = match narrow {
+            Ok(narrow) => Held::Narrow(narrow.into_boxed_slice()),
+            Err(_) => Held::Wide(held.into_boxed_slice()),
+        };
+        Self { bricks, held }
+    }
+
+    fn get(&self, cell: [usize; 3]) -> Option<usize> {
+        let (brick, at) = Self::split(cell);
+        let at = usize::from(*self.bricks.get(brick)?) * Self::VOLUME + at;
+        match &self.held {
+            Held::Narrow(ids) => ids.get(at).map(|&id| usize::from(id)),
+            Held::Wide(ids) => ids.get(at).map(|&id| usize::from(id)),
         }
     }
 }
@@ -347,14 +411,20 @@ impl fmt::Debug for Template {
     }
 }
 
+/// Family-frame cell `p` from the region's corner, `None` outside -1..=64.
+fn inside(p: [i32; 3]) -> Option<[usize; 3]> {
+    let inside = p.iter().all(|v| (-1..=EDGE).contains(v));
+    inside.then(|| p.map(|v| (v + 1) as usize))
+}
+
+/// The index of cell `[x, y, z]` in a cube of `edge` cells an edge.
+fn index([x, y, z]: [usize; 3], edge: usize) -> usize {
+    (y * edge + z) * edge + x
+}
+
 /// The index of family-frame cell `p` in a region, `None` outside -1..=64.
 fn slot(p: [i32; 3]) -> Option<usize> {
-    let inside = |v: i32| (-1..=EDGE).contains(&v);
-    p.iter().all(|&v| inside(v)).then(|| {
-        let [x, y, z] = p.map(|v| (v + 1) as usize);
-        let span = SPAN as usize;
-        (y * span + z) * span + x
-    })
+    Some(index(inside(p)?, SPAN as usize))
 }
 
 impl Template {
@@ -362,7 +432,7 @@ impl Template {
     /// nothing.
     #[must_use]
     pub fn cell(&self, p: [i32; 3]) -> Option<(u16, u32)> {
-        let id = self.cells.get(slot(p)?)?;
+        let id = self.cells.get(inside(p)?)?;
         (id != 0).then(|| self.palette[id - 1])
     }
 
@@ -469,15 +539,6 @@ impl Grid {
             };
             cells.push(id);
         }
-        // A byte a cell while the palette fits one (every room but the richest lairs).
-        let cells = match cells
-            .iter()
-            .map(|&id| u8::try_from(id))
-            .collect::<Result<Vec<_>, _>>()
-        {
-            Ok(narrow) => Ids::Narrow(narrow.into_boxed_slice()),
-            Err(_) => Ids::Wide(cells.into_boxed_slice()),
-        };
         let mut template = Template {
             name,
             class,
@@ -486,7 +547,7 @@ impl Grid {
             anchors,
             chevron: None,
             plugins: self.plugins,
-            cells,
+            cells: Ids::new(&cells),
             palette,
             bodies: self.bodies,
         };

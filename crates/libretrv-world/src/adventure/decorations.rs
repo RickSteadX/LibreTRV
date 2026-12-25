@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
 use libretrv_content::Install;
@@ -134,9 +135,12 @@ impl WordRule {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Decoration {
     name: String,
-    /// Per block column offset `(x, z)`, its cells by `y` offset, rising.
-    columns: BTreeMap<(i32, i32), Vec<(i32, Cell)>>,
-    cells: usize,
+    /// Per block column offset `(x, z)`, where its cells lie in `cells` and `words`.
+    columns: BTreeMap<(i32, i32), Range<u32>>,
+    /// Its cells, column by column, each column's by `y` offset, rising.
+    cells: Box<[(i32, Cell)]>,
+    /// The raw words of `cells` ([`Decoration::words`]).
+    words: Box<[u32]>,
     /// The block column offsets of its ground layer ([`Decoration::base`]), at most
     /// [`BASE_PROBES`] of them spread over it.
     base: Vec<(i32, i32)>,
@@ -144,19 +148,20 @@ pub struct Decoration {
     hold: Vec<(i32, i32)>,
     /// The block entity bodies of its cells that carry one, by offset: a prop's plants'.
     bodies: BTreeMap<[i32; 3], Arc<[u8]>>,
-    /// Per block column offset, its cells' raw words ([`Decoration::words`]), as `columns`.
-    words: BTreeMap<(i32, i32), Vec<u32>>,
     /// The bits [`WordRule::Official`] sets on every cell of it ([`Decoration::marks`]).
     marks: u32,
     /// Its [`Decoration::bounds`].
     bounds: Option<([i32; 2], [i32; 2])>,
 }
 
-/// The offsets of the block columns of `columns` whose cells are `held`, at most [`BASE_PROBES`]
+/// A block column of a decoration as it is read: each cell's `y` offset, the cell and its raw word.
+type Read = Vec<(i32, Cell, u32)>;
+
+/// The offsets of the block columns `columns` whose cells are `held`, at most [`BASE_PROBES`]
 /// spread over them.
 fn probes(
-    columns: &BTreeMap<(i32, i32), Vec<(i32, Cell)>>,
-    held: impl Fn(&[(i32, Cell)]) -> bool,
+    columns: &BTreeMap<(i32, i32), Read>,
+    held: impl Fn(&[(i32, Cell, u32)]) -> bool,
 ) -> Vec<(i32, i32)> {
     let layer: Vec<(i32, i32)> = (columns.iter())
         .filter(|(_, cells)| held(cells))
@@ -187,7 +192,7 @@ impl fmt::Debug for Decoration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Decoration")
             .field("name", &self.name)
-            .field("cells", &self.cells)
+            .field("cells", &self.cells.len())
             .finish_non_exhaustive()
     }
 }
@@ -207,52 +212,56 @@ impl Decoration {
         name: impl Into<String>,
         cells: impl IntoIterator<Item = ([i32; 3], Cell, u32)>,
     ) -> Self {
-        type Held = Vec<(i32, Cell, u32)>;
-        let mut held: BTreeMap<(i32, i32), Held> = BTreeMap::new();
-        let mut count = 0;
+        let mut held: BTreeMap<(i32, i32), Read> = BTreeMap::new();
         for ([x, y, z], cell, word) in cells {
             let column = held.entry((x, z)).or_default();
-            if column.iter().any(|&(at, ..)| at == y) {
-                continue;
+            if !column.iter().any(|&(at, ..)| at == y) {
+                column.push((y, cell, word));
             }
-            column.push((y, cell, word));
-            count += 1;
         }
-        let (mut columns, mut words) = (BTreeMap::new(), BTreeMap::new());
-        for (at, mut column) in held {
+        for column in held.values_mut() {
             column.sort_unstable_by_key(|&(y, ..)| y);
-            words.insert(at, column.iter().map(|&(.., word)| word).collect());
-            columns.insert(
-                at,
-                column.into_iter().map(|(y, cell, _)| (y, cell)).collect(),
-            );
         }
         // The ground layer: its lowest at or over its origin's, else its lowest.
-        let first = |cells: &Vec<(i32, Cell)>| {
-            (cells.iter().find(|&&(y, _)| y >= 0))
+        let first = |cells: &Read| {
+            (cells.iter().find(|&&(y, ..)| y >= 0))
                 .or(cells.first())
-                .map(|&(y, _)| y)
+                .map(|&(y, ..)| y)
         };
-        let ground = columns.values().filter_map(first).min().unwrap_or(0);
-        let top = (columns.values())
-            .filter_map(|cells| cells.last().map(|&(y, _)| y))
+        let ground = held.values().filter_map(first).min().unwrap_or(0);
+        let top = (held.values())
+            .filter_map(|cells| cells.last().map(|&(y, ..)| y))
             .max()
             .unwrap_or(0);
-        let base = probes(&columns, |cells| cells.iter().any(|&(y, _)| y == ground));
-        let hold = probes(&columns, |cells| {
-            cells.last().is_some_and(|&(y, _)| y == top)
-        });
+        let base = probes(&held, |cells| cells.iter().any(|&(y, ..)| y == ground));
+        let hold = probes(&held, |cells| cells.last().is_some_and(|&(y, ..)| y == top));
+        let mut end = 0;
+        let columns = (held.iter())
+            .map(|(&at, cells)| {
+                let start = end;
+                end += cells.len() as u32;
+                (at, start..end)
+            })
+            .collect();
         Self {
             name: name.into(),
-            bounds: bounds_of(columns.keys()),
+            bounds: bounds_of(held.keys()),
             columns,
-            cells: count,
+            cells: (held.values().flatten())
+                .map(|&(y, cell, _)| (y, cell))
+                .collect(),
+            words: held.values().flatten().map(|&(.., word)| word).collect(),
             base,
             hold,
             bodies: BTreeMap::new(),
-            words,
             marks: 0,
         }
+    }
+
+    /// Where the cells of the block column at offset `(x, z)` lie in [`Decoration::cells`].
+    fn held(&self, x: i32, z: i32) -> Range<usize> {
+        let Range { start, end } = self.columns.get(&(x, z)).cloned().unwrap_or_default();
+        start as usize..end as usize
     }
 
     /// A decoration of a lone archive blueprint's cells `cells` (a UGC prop's, read as a pad,
@@ -300,7 +309,7 @@ impl Decoration {
     /// 24, a cell made otherwise its data.
     #[must_use]
     pub fn words(&self, x: i32, z: i32) -> &[u32] {
-        self.words.get(&(x, z)).map_or(&[][..], Vec::as_slice)
+        &self.words[self.held(x, z)]
     }
 
     /// The bits [`WordRule::Official`] sets on every cell of it: a UGC prop's no-item bit
@@ -378,19 +387,19 @@ impl Decoration {
     /// How many cells it writes at most.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.cells
+        self.cells.len()
     }
 
     /// Whether it has no cell.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.cells == 0
+        self.cells.is_empty()
     }
 
     /// The cells of the block column at offset `(x, z)`, by `y` offset, rising.
     #[must_use]
     pub fn column(&self, x: i32, z: i32) -> &[(i32, Cell)] {
-        self.columns.get(&(x, z)).map_or(&[][..], Vec::as_slice)
+        &self.cells[self.held(x, z)]
     }
 
     /// The block column offsets of its ground layer that its placing reads the ground under, at
@@ -411,18 +420,15 @@ impl Decoration {
     /// Its lowest cell's `y` offset: under 0 for one with roots.
     #[must_use]
     pub fn low(&self) -> i32 {
-        self.columns
-            .values()
-            .filter_map(|cells| cells.first().map(|&(y, _)| y))
-            .min()
-            .unwrap_or(0)
+        let lowest = (self.columns.values()).map(|held| self.cells[held.start as usize].0);
+        lowest.min().unwrap_or(0)
     }
 
     /// Whether it holds an upward updraft source, whose air current rises over it
     /// ([`super::sky::lift`]).
     #[must_use]
     pub fn lifts(&self) -> bool {
-        (self.columns.values().flatten()).any(|(_, cell)| super::sky::lifts(*cell))
+        self.cells.iter().any(|(_, cell)| super::sky::lifts(*cell))
     }
 
     /// The block column offsets it fills.
@@ -448,18 +454,15 @@ impl Decoration {
     /// Its highest cell's `y` offset.
     #[must_use]
     pub fn top(&self) -> i32 {
-        self.columns
-            .values()
-            .filter_map(|cells| cells.last().map(|&(y, _)| y))
-            .max()
-            .unwrap_or(0)
+        let highest = (self.columns.values()).map(|held| self.cells[held.end as usize - 1].0);
+        highest.max().unwrap_or(0)
     }
 
     /// FNV-1a over its name and cells, in order.
     fn digest(&self, digest: &mut u64) {
         fnv(digest, self.name.as_bytes());
-        for (&(x, z), cells) in &self.columns {
-            for &(y, cell) in cells {
+        for &(x, z) in self.columns.keys() {
+            for &(y, cell) in self.column(x, z) {
                 for value in [x, y, z] {
                     fnv(digest, &value.to_le_bytes());
                 }

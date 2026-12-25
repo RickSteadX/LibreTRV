@@ -46,14 +46,14 @@ fn content() -> libretrv_world::WorldContent {
         patron: 0,
     };
     let cube = ItemDef {
-        lockbox: Some(Lockbox {
+        lockbox: Some(Box::new(Lockbox {
             rules: vec![free],
             tiers: [
                 "lockbox_prestige_prime_common".into(),
                 String::new(),
                 String::new(),
             ],
-        }),
+        })),
         ..stem(CUBE, "Items")
     };
     let loops = classes.iter().map(|class| stem(&primal(class), "Currency"));

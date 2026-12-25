@@ -23,7 +23,7 @@ fn class_gem(
     };
     content.items = ItemCatalog::from_items(vec![ItemDef {
         category: "Items".into(),
-        gem: Some(gem_def),
+        gem: Some(Box::new(gem_def)),
         ..ItemDef::new(gem)
     }])
     .into();

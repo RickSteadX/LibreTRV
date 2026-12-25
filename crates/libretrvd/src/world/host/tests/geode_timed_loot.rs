@@ -72,24 +72,24 @@ pub(super) fn timed_fixture(held: &[ItemRow]) -> (Fixture, OutboxReader) {
     let mut items = vec![
         ItemDef {
             tags: vec!["2hr_reducable".into(), "bronze_egg".into()],
-            timer: Some(timer(
+            timer: Some(Box::new(timer(
                 TimerKind::Egg,
                 10.0,
                 ("common_companion_egg", "common_companion_egg_influenced"),
-            )),
+            ))),
             ..item(EGG, item_type::COMPANION_EGG, true)
         },
         ItemDef {
             tags: vec!["2hr_reducable".into()],
             reliquary: Some(150),
-            timer: Some(timer(
+            timer: Some(Box::new(timer(
                 TimerKind::Reliquary,
                 6.0,
                 (
                     "reliquary_merchant_common",
                     "reliquary_merchant_common_lodestar",
                 ),
-            )),
+            ))),
             ..item(GLOWING, item_type::RELIQUARY, false)
         },
         ItemDef {

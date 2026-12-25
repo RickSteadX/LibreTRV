@@ -56,7 +56,7 @@ spawner:
   sleep_after_ms: 15000       # for this long
   awake_per_player: 24        # the most awake a living player, the nearest first; a lone player in the densest zones (0.42 to 0.49 points a column) has about 24 points within the wake radius
   awake_cap: 128              # the most awake in one world; a few players in the densest zones, the mobs' AI cost bounded
-  populate_per_tick: 32       # columns of the stream circles laid ahead a tick, nearest first; each check lays the waking reach whole
+  populate_per_tick: 32       # columns of the stream circles laid ahead at once, nearest first, by a ground thread where there is one; a check lays what of the waking reach is still missing
 
 # Where a hex's lairs may stand (libretrv_world::adventure::dungeons), the dungeons' runs
 # (libretrv_world::dungeon_runs), and the cells of them a ground keeps.
@@ -330,7 +330,7 @@ turf:
 # The most trvd's caches keep; what one drops it remakes, the same, when it is read again. A small
 # machine sets these lower and spends the remaking's CPU instead.
 caches:
-  piece_cells: 16000000       # cells of dungeon pieces read from their files, 16 bytes each, every kit source's together, the least recently read dropped past it, and none kept from startup's lair links, as the source the placements read through before the sources shared one
+  piece_cells: 1000000        # cells of dungeon pieces read from their files, 20 bytes each and read again at about 30 ms a million, every kit source's together, the least recently read dropped past it, and none kept from startup's lair links, as the source the placements read through before the sources shared one
   column_memo_mib: 64         # encoded map columns a world keeps, the least recently read dropped past it
   kept_class_columns: null    # map columns whose cell classes a world keeps for walks and stands, the least recently read dropped past it; null keeps every one
 

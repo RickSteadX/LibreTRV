@@ -39,37 +39,32 @@ pub(crate) struct Borders {
 /// A hex cell's warped outline as segments, each with the hex across it.
 #[derive(Debug)]
 pub(crate) struct Pieces {
-    segments: Vec<([f64; 2], [f64; 2], Option<Hex>)>,
+    /// Its points in turn, each with the hex across the segment from it to the next one, the last
+    /// one's going to the first.
+    points: Box<[([f32; 2], Option<Hex>)]>,
 }
 
 impl Pieces {
     /// The outline of `hex`'s cell in `ground`'s layout.
     fn of(ground: &AdventureGround, hex: Hex) -> Self {
         let edges = ground.layout.warped_edges(hex);
-        let points: Vec<([f64; 2], Option<Hex>)> = (edges.iter())
-            .flat_map(|(points, across)| {
-                (points.iter()).map(move |p| ([f64::from(p[0]), f64::from(p[1])], *across))
-            })
+        let points = (edges.iter())
+            .flat_map(|(points, across)| points.iter().map(move |&p| (p, *across)))
             .collect();
-        let segments = (0..points.len())
-            .map(|at| {
-                let (a, across) = points[at];
-                (a, points[(at + 1) % points.len()].0, across)
-            })
-            .collect();
-        Self { segments }
+        Self { points }
     }
 
     /// The distance from `p` to its segments whose hex across `counts`.
     fn distance(&self, p: [f64; 2], counts: impl Fn(Hex) -> bool) -> f64 {
-        (self.segments.iter())
-            .filter(|(_, _, across)| across.is_some_and(&counts))
-            .map(|&(a, b, _)| to_segment(p, a, b))
+        let ends = self.points.iter().skip(1).chain(self.points.first());
+        (self.points.iter().zip(ends))
+            .filter(|((_, across), _)| across.is_some_and(&counts))
+            .map(|((a, _), (b, _))| to_segment(p, a.map(f64::from), b.map(f64::from)))
             .fold(f64::INFINITY, f64::min)
     }
 
     fn across(&self) -> impl Iterator<Item = Hex> + '_ {
-        self.segments.iter().filter_map(|&(_, _, across)| across)
+        self.points.iter().filter_map(|&(_, across)| across)
     }
 }
 

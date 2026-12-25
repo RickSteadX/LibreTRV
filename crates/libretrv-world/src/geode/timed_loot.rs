@@ -333,7 +333,7 @@ pub struct Held<'a> {
 
 /// The loot timer of `prefab`.
 fn timer<'a>(items: &'a ItemCatalog, prefab: &str) -> Option<&'a LootTimer> {
-    items.get(prefab)?.timer.as_ref()
+    items.get(prefab)?.timer.as_deref()
 }
 
 /// `hours` of real time in milliseconds, times `hours_scale`.

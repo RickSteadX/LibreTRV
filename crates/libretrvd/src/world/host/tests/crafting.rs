@@ -732,10 +732,10 @@ fn stash_commits_with_payment() {
     let content = crafting_content(bench(&[]), Vec::new());
     let stash = ItemDef {
         category: "Items".into(),
-        random_unlock: Some(RandomUnlock {
+        random_unlock: Some(Box::new(RandomUnlock {
             groups: vec!["Zq Lamps".into()],
             kinds: vec![collection_type::RECIPE],
-        }),
+        })),
         ..ItemDef::new(STASH)
     };
     let card = ItemDef {

@@ -390,12 +390,15 @@ fn head_and_effects(rig: &Object<'_>) -> (Option<f32>, EffectMappings) {
 
 /// The parts of a skin's rig object, its field 1.
 fn skin_parts(rig: &Object<'_>) -> Vec<SkinPart> {
-    rig.items(1)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(first_section)
-        .filter_map(skin_part)
-        .collect()
+    let parts = rig.items(1).unwrap_or_default().iter();
+    kept(parts.filter_map(|part| skin_part(first_section(part)?)))
+}
+
+/// `parts` in a list with no room to spare: thousands of skins and prefabs hold one.
+fn kept(parts: impl Iterator<Item = SkinPart>) -> Vec<SkinPart> {
+    let mut parts: Vec<SkinPart> = parts.collect();
+    parts.shrink_to_fit();
+    parts
 }
 
 /// The parts of a prefab's rig 0x50 (its field 1, a map of `PartAttachment`s by key), in key
@@ -406,9 +409,7 @@ pub(crate) fn rig_parts(rig: &Object<'_>) -> Vec<SkinPart> {
             let mut parts: Vec<(u64, &Value<'_>)> =
                 entries.iter().map(|(key, part)| (*key, part)).collect();
             parts.sort_by_key(|(key, _)| *key);
-            (parts.into_iter())
-                .filter_map(|(_, part)| skin_part(first_section(part)?))
-                .collect()
+            kept((parts.into_iter()).filter_map(|(_, part)| skin_part(first_section(part)?)))
         }
         _ => skin_parts(rig),
     }

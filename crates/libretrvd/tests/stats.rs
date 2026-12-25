@@ -90,11 +90,11 @@ fn content() -> Arc<WorldContent> {
     let dragon = dragon();
     assert!(dragon.starts_with(COLLECTION_KINDS[0].dir));
     items.push(ItemDef {
-        collection_bonus: Some(CollectionBonus {
+        collection_bonus: Some(Box::new(CollectionBonus {
             modifiers: vec![modifier(2, op::ADD, 500.0, "zq_dragon_maxhealth", 1)],
             power_rank_key: 500,
             power_rank_label: "zq_dragon_powerrank".into(),
-        }),
+        })),
         ..ItemDef::new(&dragon)
     });
     let placeholder = libretrvd::world::tables::placeholder();

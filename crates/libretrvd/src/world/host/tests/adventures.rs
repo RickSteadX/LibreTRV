@@ -453,10 +453,10 @@ fn challenge_crystal_adds_adventure() {
     let mut content = content();
     let crystal = ItemDef {
         category: "Items".into(),
-        adventure: Some(AdventureSource {
+        adventure: Some(Box::new(AdventureSource {
             pool: vec![(CHALLENGE.into(), 1.0)],
             ..AdventureSource::default()
-        }),
+        })),
         ..ItemDef::new(CRYSTAL)
     };
     let mut items = content.items.items.clone();
@@ -1363,10 +1363,10 @@ fn first_entry_pays_daily_crystal() {
     let mut content = content();
     let crystal = ItemDef {
         category: "Items".into(),
-        adventure: Some(AdventureSource {
+        adventure: Some(Box::new(AdventureSource {
             pool: vec![(ADVENTURE.into(), 1.0)],
             ..AdventureSource::default()
-        }),
+        })),
         used_on_grant: true,
         ..ItemDef::new(CRYSTAL)
     };

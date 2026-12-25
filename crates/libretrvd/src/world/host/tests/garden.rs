@@ -1214,10 +1214,10 @@ fn compost_bobble_seeds_and_alchemy() {
         ..ItemDef::new(path)
     };
     let heap = ItemDef {
-        lockbox: Some(Lockbox {
+        lockbox: Some(Box::new(Lockbox {
             rules: vec![free],
             tiers,
-        }),
+        })),
         ..stack(HEAP, "Items")
     };
     // Seventeen recipe items of the badge's tag, a recipe each, and the badge's recipe.

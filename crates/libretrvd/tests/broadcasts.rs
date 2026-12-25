@@ -54,19 +54,19 @@ fn content() -> Arc<WorldContent> {
     };
     let chest = ItemDef {
         category: "Items".into(),
-        lockbox: Some(lockbox),
+        lockbox: Some(Box::new(lockbox)),
         components: vec![0x00, 0x62, 0x68, 0x1E2, 0x4A],
         ..ItemDef::new(CHEST)
     };
     let phone = ItemDef {
         category: "Items".into(),
-        broadcast: Some(BroadcastItem {
+        broadcast: Some(Box::new(BroadcastItem {
             kind: BroadcastItem::FREE_FORM,
             colour: [251, 225, 34],
             mastery: 0,
             key: String::new(),
             portal: String::new(),
-        }),
+        })),
         components: vec![0x00, 0x62, 0x1F0],
         ..ItemDef::new(PHONE)
     };

@@ -70,7 +70,7 @@ fn chest() -> ItemDef {
     };
     ItemDef {
         category: "Items".into(),
-        lockbox: Some(lockbox),
+        lockbox: Some(Box::new(lockbox)),
         components: vec![0x00, 0x62, 0x68, 0x1E2, 0x4A],
         ..ItemDef::new(CHEST)
     }
@@ -100,7 +100,7 @@ fn gem(path: &str, rarity: i64) -> ItemDef {
     ItemDef {
         category: "Gems".into(),
         rarity,
-        gem: Some(gem),
+        gem: Some(Box::new(gem)),
         ..ItemDef::new(path)
     }
 }
@@ -361,7 +361,7 @@ async fn trove_of_wonders_opens() {
     let wonder = ItemDef {
         category: "Items".into(),
         stackable: true,
-        lockbox: Some(lockbox),
+        lockbox: Some(Box::new(lockbox)),
         components: vec![0x00, 0x62, 0x68, 0x1E2, 0x4A],
         ..ItemDef::new(WONDER)
     };
@@ -953,7 +953,7 @@ async fn recipe_stash_teaches_missing() {
     };
     let stash = ItemDef {
         category: "Items".into(),
-        random_unlock: Some(draw),
+        random_unlock: Some(Box::new(draw)),
         ..ItemDef::new(STASH)
     };
     let placeholder = Arc::unwrap_or_clone(libretrvd::world::tables::placeholder());
@@ -1044,11 +1044,11 @@ async fn dragon_soul_adds_tier_stats() {
     };
     let top = ItemDef {
         badge: Some((GROUP.into(), 0)),
-        badge_bonus: Some(CollectionBonus {
+        badge_bonus: Some(Box::new(CollectionBonus {
             modifiers: vec![magic_find.clone()],
             power_rank_key: 500,
             power_rank_label: String::new(),
-        }),
+        })),
         ..ItemDef::new(TOP)
     };
     let placeholder = Arc::unwrap_or_clone(libretrvd::world::tables::placeholder());

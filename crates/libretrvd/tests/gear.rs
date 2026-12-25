@@ -156,7 +156,7 @@ fn content() -> Arc<WorldContent> {
         rarity: item_rarity::SHADOW1,
         item_type: item_type::GEM,
         equip: hat(GEM, item_rarity::SHADOW1).equip,
-        gem: Some(gem),
+        gem: Some(Box::new(gem)),
         ..ItemDef::new(GEM)
     });
     let unlocked = vec![libretrv_world::deconstruct::UNLOCKED_TAG.to_owned()];

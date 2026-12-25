@@ -679,10 +679,10 @@ fn starter_box_opens(
     let cache = ItemDef {
         category: "Items".into(),
         stackable: true,
-        lockbox: Some(Lockbox {
+        lockbox: Some(Box::new(Lockbox {
             rules: vec![free],
             tiers: tags.clone(),
-        }),
+        })),
         ..ItemDef::new(path)
     };
     let data = LootboxData::builtin();

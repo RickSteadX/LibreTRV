@@ -34,10 +34,10 @@ fn opened(featured: Option<(&str, &str)>) -> Vec<String> {
     };
     let chaos = ItemDef {
         category: "Items".into(),
-        lockbox: Some(Lockbox {
+        lockbox: Some(Box::new(Lockbox {
             rules: vec![free],
             tiers: ["zq_chaos"; 3].map(str::to_owned),
-        }),
+        })),
         ..ItemDef::new(BOX)
     };
     let item = |path: &str| ItemDef {

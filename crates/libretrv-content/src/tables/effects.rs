@@ -332,7 +332,8 @@ fn is_key(path: &str) -> bool {
 /// The prefabs read ([`Prefab::read`]), by [`prefab_key`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Prefabs {
-    by_path: BTreeMap<String, Prefab>,
+    /// Boxed: a tree of the prefabs themselves leaves a third of its room empty.
+    by_path: BTreeMap<String, Box<Prefab>>,
     /// Paths a chain names that the install does not hold.
     missing: BTreeSet<String>,
     /// Paths a chain names whose files do not parse as entity prefabs.
@@ -347,7 +348,7 @@ impl Prefabs {
     pub fn from_prefabs(prefabs: impl IntoIterator<Item = Prefab>) -> Self {
         let mut by_path = BTreeMap::new();
         for prefab in prefabs {
-            by_path.entry(prefab.path.clone()).or_insert(prefab);
+            (by_path.entry(prefab.path.clone())).or_insert_with(|| Box::new(prefab));
         }
         Self {
             by_path,
@@ -400,11 +401,11 @@ impl Prefabs {
         // A path that is its own key already, as the content and the mobs keep theirs, is read
         // with no copy (the hot paths ask for those every tick).
         if is_key(path) && !path.contains(INLINE_MARK) {
-            return self.by_path.get(path);
+            return self.by_path.get(path).map(Box::as_ref);
         }
         let key = prefab_key(path);
         let Some((holder, index)) = key.split_once(INLINE_MARK) else {
-            return self.by_path.get(&key);
+            return self.by_path.get(&key).map(Box::as_ref);
         };
         let holder = self.by_path.get(holder)?;
         let inline = holder.at_spawn.iter().flat_map(|at_spawn| &at_spawn.inline);
@@ -420,7 +421,7 @@ impl Prefabs {
     /// Looks up the prefab at `path` (after [`prefab_key`]) for changing, so that a data file can
     /// adjust it at load (`libretrv_world::conveyance_forms`).
     pub fn get_mut(&mut self, path: &str) -> Option<&mut Prefab> {
-        self.by_path.get_mut(&prefab_key(path))
+        self.by_path.get_mut(&prefab_key(path)).map(Box::as_mut)
     }
 
     /// Returns the ability the turret minion `creature` uses when it throws. That is the first
@@ -454,7 +455,7 @@ impl Prefabs {
 
     /// Returns every prefab, in path order.
     pub fn iter(&self) -> impl Iterator<Item = &Prefab> {
-        self.by_path.values()
+        self.by_path.values().map(Box::as_ref)
     }
 
     /// Returns the number of prefabs in the table.
@@ -547,7 +548,7 @@ impl Prefabs {
             match fetch(&path)? {
                 Fetched::Prefab(prefab) => {
                     queue.extend(prefab.reaches().into_iter().map(prefab_key));
-                    table.by_path.insert(path, *prefab);
+                    table.by_path.insert(path, prefab);
                 }
                 Fetched::Unreadable => {
                     table.unreadable.insert(path);
@@ -1422,6 +1423,8 @@ impl Prefab {
             .filter(|text| text.starts_with("abilities/"))
             .collect();
         names.dedup();
+        // The harvest's room, which the collect above keeps, is many times the names'.
+        names.shrink_to_fit();
         let at_spawn = first_of(AT_SPAWN_COMPONENT).map(|object| AtSpawn::read(&object, path));
         let (entries, pieces) = super::parts::read(
             first_of(super::parts::PARTS_COMPONENT).as_ref(),

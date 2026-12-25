@@ -4,12 +4,10 @@
 # again, the same, when next needed) or sends what the official server sent.
 
 dungeons:
-  # The cells of its placed dungeons a ground keeps (default 4 M, about 95 MiB).
+  # The cells of its placed dungeons a ground keeps, 8 bytes each (default 8 M, 64 MB).
   cells_budget: 1000000
 
 caches:
-  # Dungeon pieces read from their files, every kit source's together (default 16 M cells).
-  piece_cells: 2000000
   # Encoded map columns a world keeps (default 64 MiB); a dropped one is encoded again, about
   # 5 to 10 ms of a Pi core.
   column_memo_mib: 16

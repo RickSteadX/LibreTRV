@@ -69,7 +69,7 @@ fn harness() -> Harness {
     let opal = ItemDef {
         category: "Gems".into(),
         item_type: item_type::GEM,
-        gem: Some(Gem {
+        gem: Some(Box::new(Gem {
             tier: 49,
             colours: vec![5],
             class: -1,
@@ -77,7 +77,7 @@ fn harness() -> Harness {
             pool: Vec::new(),
             more: Vec::new(),
             augments: Vec::new(),
-        }),
+        })),
         ..ItemDef::new(OPAL)
     };
     let slot = GemSlot {

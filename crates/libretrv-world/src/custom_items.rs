@@ -230,14 +230,14 @@ mod tests {
         ItemDef {
             name_key: format!("${tag}_name"),
             description_key: format!("${tag}_desc"),
-            lockbox: Some(Lockbox {
+            lockbox: Some(Box::new(Lockbox {
                 rules: vec![rule(lockbox_rule::FREE, 0), rule(lockbox_rule::KARMA, step)],
                 tiers: [
                     format!("{tag}_common"),
                     format!("{tag}_uncommon"),
                     format!("{tag}_rare"),
                 ],
-            }),
+            })),
             ..ItemDef::new(path)
         }
     }

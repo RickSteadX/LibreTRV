@@ -32,7 +32,7 @@ fn gem_def(path: &str, tier: i64, colour: i64, augments: &[&str]) -> ItemDef {
     ItemDef {
         category: "Gems".into(),
         item_type: item_type::GEM,
-        gem: Some(Gem {
+        gem: Some(Box::new(Gem {
             tier,
             colours: vec![colour],
             class: -1,
@@ -40,7 +40,7 @@ fn gem_def(path: &str, tier: i64, colour: i64, augments: &[&str]) -> ItemDef {
             pool: Vec::new(),
             more: Vec::new(),
             augments: augments.iter().map(|a| (*a).to_owned()).collect(),
-        }),
+        })),
         ..ItemDef::new(path)
     }
 }

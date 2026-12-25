@@ -11,7 +11,7 @@ use libretrv_content::kiwi::Cell;
 use serde::Deserialize;
 
 use super::ends::{EndDraw, Hoard};
-use super::kits::{CaveKits, Kit};
+use super::kits::{CaveKits, Kit, Spot};
 use super::sites::{CaveSites, CoinSite, SpawnerSite, TurretSite};
 use super::walk::Room;
 use super::{CaveData, Put};
@@ -258,12 +258,12 @@ impl Dresser<'_> {
     }
 
     /// Up to `n` free cells of `list`, drawn.
-    fn take(&mut self, list: &[[i32; 3]], n: u32) -> Vec<[i32; 3]> {
+    fn take(&mut self, list: &[Spot], n: u32) -> Vec<[i32; 3]> {
         let mut out = Vec::new();
         let mut tries = 0;
         while out.len() < n as usize && tries < 16 * n.max(1) as usize && !list.is_empty() {
             tries += 1;
-            let p = list[self.dice.below(list.len() as u64) as usize];
+            let p = list[self.dice.below(list.len() as u64) as usize].map(i32::from);
             if self.free(p) && !out.contains(&p) {
                 out.push(p);
             }
@@ -279,7 +279,8 @@ impl Dresser<'_> {
         let mut tries = 0;
         while out.len() < n as usize && tries < 16 * n.max(1) as usize && !list.is_empty() {
             tries += 1;
-            let (p, face) = list[self.dice.below(list.len() as u64) as usize];
+            let (spot, face) = list[self.dice.below(list.len() as u64) as usize];
+            let p = spot.map(i32::from);
             if self.free(p) && !out.iter().any(|(q, _)| *q == p) {
                 out.push((p, face));
             }

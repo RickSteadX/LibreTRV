@@ -1239,10 +1239,10 @@ impl Instance {
             id: plot.id,
             spec: plot.spec,
             state: plot.state(),
-            owner: plot.cornerstone.as_ref().map(PlacedCornerstone::owner),
+            owner: plot.cornerstone.as_deref().map(PlacedCornerstone::owner),
             damageable: plot
                 .cornerstone
-                .as_ref()
+                .as_deref()
                 .is_some_and(PlacedCornerstone::damageable),
         })
     }
@@ -1424,7 +1424,7 @@ impl Instance {
         let cornerstone = self
             .plots
             .at(BlockPos::new(origin[0], 0, origin[1]))
-            .and_then(|plot| plot.cornerstone.as_ref());
+            .and_then(|plot| plot.cornerstone.as_deref());
         let shown = cornerstone
             .into_iter()
             .flat_map(PlacedCornerstone::shown_cells)
@@ -2336,7 +2336,7 @@ impl Instance {
             return (Vec::new(), Vec::new());
         };
         let content = &self.content;
-        let lot = (self.plots.of_mut(owner)).and_then(|plot| plot.cornerstone.as_mut());
+        let lot = (self.plots.of_mut(owner)).and_then(|plot| plot.cornerstone.as_deref_mut());
         let harvest = |lot: &mut PlacedCornerstone| lot.harvest(meets, allowed, now, content);
         let harvested = lot.map_or_else(Vec::new, harvest);
         let plants = harvested.iter().map(|plant| (plant.pos, Some(plant.state)));
@@ -6730,7 +6730,7 @@ impl Instance {
     }
 
     pub(crate) fn cornerstone_mut(&mut self, owner: AccountId) -> Option<&mut PlacedCornerstone> {
-        self.plots.of_mut(owner)?.cornerstone.as_mut()
+        self.plots.of_mut(owner)?.cornerstone.as_deref_mut()
     }
 
     /// Returns the plot `owner`'s cornerstone is placed on, and the slot it saves into.

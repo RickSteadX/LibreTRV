@@ -712,6 +712,8 @@ pub fn load_dungeons(
             "the adventure worlds hold the kits of world.dungeon_archive"
         );
         kits = kits.join(outposts_of_archive(root, &pieces));
+        // Joining the sources reads pieces to find copies; the worlds read what they place again.
+        pieces.forget();
     }
     let Some(folder) = &config.world.lairs else {
         return Ok(Some(kits));

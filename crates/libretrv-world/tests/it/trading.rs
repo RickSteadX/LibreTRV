@@ -198,10 +198,10 @@ fn on_file(path: &Path) -> Harness {
     };
     let chest_box = ItemDef {
         category: "Items".into(),
-        lockbox: Some(Lockbox {
+        lockbox: Some(Box::new(Lockbox {
             rules: vec![free],
             tiers: ["zq_common", "zq_uncommon", "zq_rare"].map(str::to_owned),
-        }),
+        })),
         ..ItemDef::new(CHEST)
     };
     let mut items = [STONE, SCROLL, POTION, FLUX].map(item).to_vec();

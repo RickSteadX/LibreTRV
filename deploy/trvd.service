@@ -26,6 +26,10 @@ RestartSec=5s
 # systemd's default soft limit of 1024 would stop trvd near 330 players. trvd also raises its soft
 # limit to the hard one at start.
 LimitNOFILE=65536
+# glibc keeps at most 8 arenas, and gives back every freed block over 1 MiB and a heap's free end
+# past 1 MiB. Left to its own rules it holds 40 MB more after the start, and 115 MB more once
+# players have gone about a world.
+Environment=MALLOC_ARENA_MAX=8 MALLOC_MMAP_THRESHOLD_=1048576 MALLOC_TRIM_THRESHOLD_=1048576
 
 # State and runtime directories, created by systemd and owned by trvd:trvd.
 # /var/lib/trvd holds trvd.db.

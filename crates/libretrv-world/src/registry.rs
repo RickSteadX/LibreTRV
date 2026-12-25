@@ -140,7 +140,8 @@ impl Made {
     }
 }
 
-/// Supplies the terrain and settings of a world, when it is created and every time it is loaded.
+/// Supplies the terrain and settings of a world, when it is created and every time it is loaded
+/// later: the load right after the creation takes what the world was created with.
 /// It must give the same terrain for the same world every time (see [`crate::TerrainGenerator`]).
 pub trait WorldFactory: Send {
     /// Settings and terrain for `spec`.

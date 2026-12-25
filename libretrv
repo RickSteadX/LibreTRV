@@ -829,6 +829,10 @@ LibreTRV starts now; Ctrl-C stops it.
   configuration       $(show "$CONFIG")
 
 EOF
+	# As deploy/trvd.service sets them: the memory trvd frees goes back to the system.
+	export MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-8}
+	export MALLOC_MMAP_THRESHOLD_=${MALLOC_MMAP_THRESHOLD_:-1048576}
+	export MALLOC_TRIM_THRESHOLD_=${MALLOC_TRIM_THRESHOLD_:-1048576}
 	exec "$TRVD" --config "$CONFIG"
 }
 
