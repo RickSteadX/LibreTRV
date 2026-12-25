@@ -149,13 +149,13 @@ fn first_claim_raises_starter_build() {
     use libretrv_world::cornerstone_file::{CornerstoneFile, Fixture as LotFixture, LotCell};
 
     let mut f = garden_fixture(seeds(&[]), &Default::default(), [96, 64]);
-    // A colour block on the lot's floor and the station beside it, in the lot's frame: the floor
-    // at y 50 is the plot's 41.
+    // A colour block on the lot's floor, turned a quarter, and the station beside it, in the lot's
+    // frame: the floor at y 50 is the plot's 41.
     let file = CornerstoneFile {
         cells: vec![LotCell {
             cell: [4, 50, 4],
             kind: 24,
-            data: 0x80_8080,
+            data: 0x0880_8080,
         }],
         fixtures: vec![LotFixture {
             path: STATION.to_owned(),
@@ -184,6 +184,9 @@ fn first_claim_raises_starter_build() {
         .think(&mut f.store, Instant::now() + Duration::from_secs(30));
     let raised = changes(&mut f, 1);
     assert!(raised.contains(&([100, 41, 68], (24, None))), "{raised:?}");
+    let instance = f.host.registry().instance(f.hub).unwrap();
+    let cell = instance.cell_at(BlockPos::new(100, 41, 68), false);
+    assert_eq!(cell.unwrap().data, 0x0880_8080);
     let (spawns, _) = objects_in(&drain(&mut to_alice));
     let shown: Vec<_> = spawns
         .iter()

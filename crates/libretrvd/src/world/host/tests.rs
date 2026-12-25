@@ -2269,7 +2269,6 @@ fn garden_fixture_with(
     prefabs: Vec<libretrv_content::tables::Prefab>,
     settings: Option<MapStreamSettings>,
 ) -> Fixture {
-    use crate::world::content::CapturedPlot;
     use libretrv_content::tables::{ItemCatalog, ItemDef, Prefabs};
 
     let item = |path: &str| ItemDef {
@@ -2292,6 +2291,19 @@ fn garden_fixture_with(
         .with_plants(&plants, placeable)
         .unwrap();
     content.plants = plants;
+    let (entry, map) = plotted_hub(origin, &content.blocks, settings);
+    Fixture::start_with_content(Some(map), entry, None, FIRST_ID, Arc::new(content))
+}
+
+/// The synthetic entry with a free plot on the lot at `origin`, and its hub's map, the ground at
+/// 40, streaming with `settings`.
+fn plotted_hub(
+    origin: [i32; 2],
+    blocks: &libretrv_world::BlockCatalog,
+    settings: Option<MapStreamSettings>,
+) -> (Arc<HubEntry>, MapStream) {
+    use crate::world::content::CapturedPlot;
+
     let (floor, facing, sign, claimed) = (41, 0, None, false);
     let spec = libretrv_world::PlotSpec {
         origin,
@@ -2306,14 +2318,14 @@ fn garden_fixture_with(
     let (entry, _) = synthetic().with_plots(&[plot]);
     let model = columns::HubModel::from_entry(&columns::tests::sample_entry()).unwrap();
     let block_entities = model.block_entities();
-    let terrain = model.terrain(&content.blocks).unwrap();
-    let map = Some(MapStream {
+    let terrain = model.terrain(blocks).unwrap();
+    let map = MapStream {
         terrain,
         block_entities,
         settings,
         objects: Vec::new(),
-    });
-    Fixture::start_with_content(map, Arc::new(entry), None, FIRST_ID, Arc::new(content))
+    };
+    (Arc::new(entry), map)
 }
 
 /// A cell's kind and the body list 4 gives it, by position.

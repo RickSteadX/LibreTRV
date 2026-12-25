@@ -58,6 +58,10 @@ pub enum RejectReason {
     /// of Regret, [`crate::AdventureGround::unmodifiable`]).
     #[error("the zone may not be changed")]
     Unmodifiable,
+    /// The block there is too hard for the tool, or one no tool may take
+    /// ([`crate::PROTECTED_CELL_BIT`]).
+    #[error("the block there may not be taken away")]
+    Unbreakable,
 }
 
 /// A refused block edit or object placement or removal. It carries the block the position really

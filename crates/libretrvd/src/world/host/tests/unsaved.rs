@@ -11,7 +11,7 @@ use super::*;
 
 /// A host on a connection of its own to the database at `path`: a world thread's, with the hub
 /// (`world`), or the store thread's, with none. Its writes give up after 20 ms of a lock held
-/// elsewhere.
+/// elsewhere. The hub has a plot, its lot at (96, 64).
 pub(super) fn host_on(path: &Path, world: bool) -> (Store, WorldHost, Option<WorldId>) {
     let mut options = StoreOptions::default();
     options.busy_timeout = Duration::from_millis(20);
@@ -35,13 +35,14 @@ pub(super) fn host_on(path: &Path, world: bool) -> (Store, WorldHost, Option<Wor
         .unwrap();
         return (store, host, None);
     }
+    let (entry, map) = plotted_hub([96, 64], &content.blocks, None);
     let (host, worlds) = WorldHost::start(
         &mut store,
         content,
-        synthetic(),
+        entry,
         classes,
         radius,
-        None,
+        Some(map),
         grounds,
         None,
         ids,
@@ -155,6 +156,57 @@ fn failed_leave_hands_off_rows() {
         .map(|row| row.slot)
         .collect();
     assert_eq!(held, [54], "the stack is where world B put it, once");
+}
+
+/// A build whose save fails at the leave goes with the seat too: the next world's claim raises it as
+/// the player left it, and nothing is saved over it later.
+#[test]
+fn failed_leave_hands_off_cornerstone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trvd.db");
+    let (mut a_store, mut a, hub) = host_on(&path, true);
+    let (mut b_store, mut b, _) = host_on(&path, true);
+    let (mut s_store, mut s, _) = host_on(&path, false);
+    let hub = hub.unwrap();
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let alice = (s_store.accounts())
+        .allow(admin, "test-glyph-alice", Some("Alice"))
+        .unwrap()
+        .id;
+    let claim = |host: &mut WorldHost, store: &mut Store, session| {
+        let plot = host.registry().instance(hub).unwrap().plots().next();
+        let plot = plot.unwrap().id;
+        host.claim_plot(store, SessionId(session), plot).unwrap();
+        host.think(store, Instant::now() + Duration::from_secs(30));
+    };
+    let content = Arc::clone(a.registry().content());
+    let block = Block::Palette(content.blocks.ids_of_path(tables::PLACEHOLDER_BLOCKS[3])[0]);
+    let cell = BlockPos::new(100, 42, 68);
+
+    join(&mut a, &mut a_store, hub, 1, alice);
+    claim(&mut a, &mut a_store, 1);
+    a.edit_block(SessionId(1), cell, block).unwrap();
+    let blocked = Blocked::new(&path);
+    a.leave(&mut a_store, SessionId(1));
+    let unsaved = a
+        .hand_over(alice)
+        .expect("the leave left the build unsaved");
+    let seats = Arc::new(tokio::sync::Mutex::new(()));
+    let seat = Arc::clone(&seats).try_lock_owned().unwrap();
+    s.carry(&mut s_store, unsaved, Some(seat));
+    // A reset of the profile leaves the cornerstones, and so this save and its seat.
+    s.discard_unsaved(alice);
+    assert!(seats.try_lock().is_err(), "the seat waits for the write");
+    drop(blocked);
+    s.flush_due(&mut s_store, Instant::now());
+    assert!(seats.try_lock().is_ok(), "written, the seat goes back");
+
+    join(&mut b, &mut b_store, hub, 2, alice);
+    claim(&mut b, &mut b_store, 2);
+    assert_eq!(b.registry().instance(hub).unwrap().block_at(cell), block);
+    let saved = b_store.cornerstones().latest(alice, 0).unwrap();
+    a.flush_all(&mut a_store).unwrap();
+    assert_eq!(b_store.cornerstones().latest(alice, 0).unwrap(), saved);
 }
 
 /// A reset of the profile forgets what a leave left unsaved on the store thread, its class

@@ -560,13 +560,15 @@ pub struct StampedCell {
     pub placed: Block,
     /// The world's edit there before the stamp; `None` when the generated terrain showed.
     pub before: Option<Block>,
+    /// The data word that edit's cell carried of its own (a turned or pressed block).
+    pub word: Option<u32>,
 }
 
 /// What a stamp would do, checked before anything changes.
 #[derive(Debug, Default)]
 pub(crate) struct StampCheck {
-    /// Permitted writes: the block, and the world's edit there before.
-    writes: Vec<(BlockPermit, Block, Option<Block>)>,
+    /// Permitted writes, each with the cell it stamps.
+    writes: Vec<(BlockPermit, StampedCell)>,
     /// Positions that already held their block.
     pub(crate) unchanged: usize,
     /// Positions the guard refused, or blocks the catalog does not have.
@@ -585,8 +587,8 @@ impl StampCheck {
 pub(crate) struct UnstampCheck {
     /// Positions whose edit goes, so the generated terrain shows again.
     removals: Vec<BlockPos>,
-    /// Permitted writes of the block that was there before.
-    restores: Vec<(BlockPermit, Block)>,
+    /// Permitted writes of the block that was there before, with its data word.
+    restores: Vec<(BlockPermit, Block, Option<u32>)>,
     /// Positions that no longer hold what the stamp placed; left as they are.
     pub(crate) kept: usize,
     /// Earlier blocks the guard now refuses (a protected area or a cornerstone came since).
@@ -1557,6 +1559,7 @@ impl Instance {
         }
         let cells: Vec<BlockPos> = changes.iter().map(|change| change.pos).collect();
         self.wake_changes(&cells, were);
+        self.club_light_changed(&cells);
         let event = WorldEvent::BlocksChanged(changes);
         match except {
             Some(session) => self.to_others(session, &event),
@@ -2160,7 +2163,7 @@ impl Instance {
             EditTarget::World => self.edits.apply(permit, block),
             EditTarget::Cornerstone(owner) => (self.plots.of_mut(owner))
                 .and_then(|plot| plot.cornerstone.as_mut())
-                .is_some_and(|cornerstone| cornerstone.set(permit, block)),
+                .is_some_and(|cornerstone| cornerstone.set(permit, block, &self.content.blocks)),
         }
     }
 
@@ -2173,7 +2176,7 @@ impl Instance {
             EditTarget::World => self.edits.set_word(pos, word),
             EditTarget::Cornerstone(owner) => (self.plots.of_mut(owner))
                 .and_then(|plot| plot.cornerstone.as_mut())
-                .is_some_and(|cornerstone| cornerstone.set_word(pos, word)),
+                .is_some_and(|lot| lot.set_word(pos, word, &self.content.blocks)),
         }
     }
 
@@ -2455,7 +2458,15 @@ impl Instance {
                     check.refused += 1;
                 }
                 Ok(_) if self.world_block_at(pos) == block => check.unchanged += 1,
-                Ok(permit) => check.writes.push((permit, block, self.edits.get(pos))),
+                Ok(permit) => {
+                    let cell = StampedCell {
+                        pos,
+                        placed: block,
+                        before: self.edits.get(pos),
+                        word: self.edits.word(pos),
+                    };
+                    check.writes.push((permit, cell));
+                }
             }
         }
         check
@@ -2465,13 +2476,9 @@ impl Instance {
     /// flush), and every player present learns of them. Returns what changed, for taking it back.
     pub(crate) fn apply_stamp(&mut self, check: StampCheck) -> (Vec<StampedCell>, Vec<Outgoing>) {
         let mut stamped = Vec::with_capacity(check.writes.len());
-        for (permit, block, before) in check.writes {
-            if self.edits.apply(&permit, block) {
-                stamped.push(StampedCell {
-                    pos: permit.pos(),
-                    placed: block,
-                    before,
-                });
+        for (permit, cell) in check.writes {
+            if self.edits.apply(&permit, cell.placed) {
+                stamped.push(cell);
             }
         }
         info!(
@@ -2515,7 +2522,7 @@ impl Instance {
                 None => check.removals.push(cell.pos),
                 Some(block) if self.content.blocks.is_known(block) => {
                     match guard::authorize_stamp(&rules, cell.pos) {
-                        Ok(permit) => check.restores.push((permit, block)),
+                        Ok(permit) => check.restores.push((permit, block, cell.word)),
                         Err(_) => check.refused += 1,
                     }
                 }
@@ -2540,10 +2547,11 @@ impl Instance {
                 }
             }
         }
-        for (permit, block) in check.restores {
+        for (permit, block, word) in check.restores {
             let pos = permit.pos();
             let old = self.block_at(pos);
             if self.edits.apply(&permit, block) {
+                self.edits.set_word(pos, word);
                 restored += 1;
                 if block != old {
                     changes.push((BlockChange { pos, block }, old));
@@ -6538,20 +6546,26 @@ impl Instance {
 
     /// The block tool of `tool`'s power in the hands of the player of `session` takes the block at
     /// `pos` away (crate::wear). The edit goes to air. When it applies, the rest of the block's
-    /// health goes as one last hit for every player present, where the client's gates let the tool
-    /// hit the block. Then the end of its wear.
+    /// health goes as one last hit for every player present. Then the end of its wear. A block the
+    /// client's gates keep from the tool stays, whatever the client confirms.
     pub(crate) fn break_block(
         &mut self,
         session: SessionId,
         pos: BlockPos,
         tool: BlockTool,
     ) -> Result<EditApplied, WorldError> {
-        let (hitter, _) = self.hitter(session)?;
+        let (hitter, account) = self.hitter(session)?;
+        let cause = EditCause::Damage(tool.damage_type);
         // What the block has left, while it is still there.
         let rest = self
             .tool_max_health(pos, hitter, tool)
             .map(|max| max.saturating_sub(self.sim.wear.damage(pos)));
-        let cause = EditCause::Damage(tool.damage_type);
+        if rest.is_none() && !self.block_at(pos).is_air() {
+            // The edit's own refusal says more, where there is one.
+            let permit = guard::authorize_block(&self.rules(), account, pos, cause);
+            let reason = permit.err().unwrap_or(RejectReason::Unbreakable);
+            return Err(self.object_rejection(pos, reason));
+        }
         let applied = self.edit(session, pos, Block::Air, cause)?;
         if applied.change.is_none() {
             return Ok(applied);

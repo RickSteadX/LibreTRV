@@ -69,12 +69,14 @@ fn stamp_is_guarded_and_audited() {
             StampedCell {
                 pos: edited,
                 placed: GLASS,
-                before: Some(RED)
+                before: Some(RED),
+                word: None,
             },
             StampedCell {
                 pos: fresh,
                 placed: BLUE,
-                before: None
+                before: None,
+                word: None,
             },
         ]
     );

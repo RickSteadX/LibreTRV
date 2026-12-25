@@ -802,6 +802,11 @@ pub struct UnsavedItems {
     refused: bool,
 }
 
+/// An account's cornerstone saves that failed, taken out of a registry for another to write
+/// ([`Registry::take_unsaved_cornerstones`]).
+#[derive(Debug)]
+pub struct UnsavedCornerstones(Vec<Saving>);
+
 /// Writes `value` into `account`'s profile `extra` under `key` (the quick slots'
 /// [`QUICK_SLOTS_KEY`], the cornerstone settings' [`cornerstone::SETTINGS_KEY`]), keeping its other
 /// keys.
@@ -2958,7 +2963,8 @@ impl Registry {
         match &start.cornerstone {
             // The starter build in the marker's transaction (libretrv_store::Cornerstones::seed).
             Some(build) => {
-                let blob = voxels::encode(LOT_DIMS, &build.voxels, &self.content.blocks)
+                let blocks = &self.content.blocks;
+                let blob = voxels::encode_lot(LOT_DIMS, &build.voxels, &build.words, blocks)
                     .map_err(WorldError::Encode)?;
                 let fixtures =
                     (!build.fixtures.is_empty()).then(|| serde_json::json!(build.fixtures));
@@ -5785,7 +5791,7 @@ impl Registry {
                 ),
             },
         };
-        let unresolved = content.unresolved;
+        let (unresolved, lot_words) = (content.unresolved, content.lot_words);
         let (voxels, words, outside) = cornerstone::fit(content, LOT_DIMS);
         let (fixtures, garden, unfit) = cornerstone::fixtures_of(fixtures.as_ref(), &voxels);
         if unresolved + outside + unfit > 0 {
@@ -5800,6 +5806,7 @@ impl Registry {
         Ok(Content {
             voxels,
             words,
+            lot_words,
             fixtures,
             garden,
             settings,
@@ -6154,7 +6161,8 @@ impl Registry {
         if let Some(refusal) = refusal {
             return Err(refusal.into());
         }
-        let blob = voxels::encode(LOT_DIMS, &build.voxels, &self.content.blocks)
+        let blocks = &self.content.blocks;
+        let blob = voxels::encode_lot(LOT_DIMS, &build.voxels, &build.words, blocks)
             .map_err(WorldError::Encode)?;
         let fixtures = (!build.fixtures.is_empty()).then(|| serde_json::json!(build.fixtures));
         let mut cornerstones = store.cornerstones();
@@ -6565,6 +6573,37 @@ impl Registry {
         held.slots.extend(items.slots);
         held.quick_slots = items.quick_slots.or(held.quick_slots.take());
         held.refused |= items.refused;
+    }
+
+    /// Whether a cornerstone save of `account` failed and waits for the next flush.
+    pub fn holds_unsaved_cornerstones(&self, account: AccountId) -> bool {
+        let mut slots = self.pending_saves.range((account, 0)..=(account, u8::MAX));
+        slots.next().is_some()
+    }
+
+    /// Takes `account`'s cornerstone saves that failed out of this registry, for another to write
+    /// ([`Registry::carry_unsaved_cornerstones`]), as [`Registry::take_unsaved_items`] its items.
+    pub fn take_unsaved_cornerstones(&mut self, account: AccountId) -> Option<UnsavedCornerstones> {
+        let slots = self.pending_saves.range((account, 0)..=(account, u8::MAX));
+        let keys: Vec<(AccountId, u8)> = slots.map(|(&key, _)| key).collect();
+        let saves: Vec<Saving> = (keys.iter())
+            .filter_map(|key| self.pending_saves.remove(key))
+            .collect();
+        (!saves.is_empty()).then_some(UnsavedCornerstones(saves))
+    }
+
+    /// Takes over `saves`, `account`'s cornerstones another registry did not write: written now,
+    /// else at the next flush.
+    pub fn carry_unsaved_cornerstones(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        saves: UnsavedCornerstones,
+    ) {
+        let saves = saves.0.into_iter();
+        self.pending_saves
+            .extend(saves.map(|saving| ((account, saving.slot), saving)));
+        self.retry_pending_saves(store, &mut FlushReport::default(), &mut None);
     }
 
     // switches

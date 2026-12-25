@@ -3,8 +3,8 @@
 //! that format. It is trvd's, not the game's, so it stays stable when the wire mapping changes.
 //!
 //! ```text
-//! blob  = "tvox" version:u8 (1 or 2) dims:uleb x3 nkeys:uleb key x nkeys nvox:uleb voxel x nvox
-//!         [version 2] nwords:uleb word x nwords
+//! blob  = "tvox" version:u8 (1 to 3) dims:uleb x3 nkeys:uleb key x nkeys nvox:uleb voxel x nvox
+//!         [version 2 or 3] nwords:uleb word x nwords
 //! key   = len:uleb path:utf8[len] mask:u8 field:uleb x popcount(mask)
 //! voxel = gap:uleb code:uleb
 //! word  = gap:uleb data:uleb
@@ -15,8 +15,10 @@
 //! ([`BlockKey`]), in order of first use. Voxel `k` sits at the sum of the gaps, which strictly
 //! increase, `code` 0 air and `k + 1` key `k`. Version 2 adds the data words of some solid voxels
 //! (a turned or pressed block's map cell, [`VoxelSet::words`]), at indices that strictly increase
-//! the same way. A blob with no words is written as version 1, so the format older trvd reads is
-//! the one it keeps getting. Nothing follows the last voxel or word. Decoding validates everything
+//! the same way. Version 3 is a cornerstone's: its words hold their quarter turns in the lot's
+//! frame, where a cornerstone of version 2 holds them as its plot's world showed them
+//! ([`VoxelSet::lot_words`]). A blob with no words is written as version 1, so the format older trvd
+//! reads is the one it keeps getting. Nothing follows the last voxel or word. Decoding validates everything
 //! and never panics or allocates more than the input justifies. A key no current palette entry has
 //! is counted in [`VoxelSet::unresolved`], not an error, and a word on no solid voxel is dropped.
 
@@ -33,6 +35,10 @@ pub const VERSION: u8 = 1;
 
 /// The format version with data words ([`encode_with_words`]), which this module also reads.
 pub const VERSION_WORDS: u8 = 2;
+
+/// The format version of a cornerstone with data words in its lot's frame ([`encode_lot`]), which
+/// this module also reads.
+pub const VERSION_LOT_WORDS: u8 = 3;
 
 /// Largest box edge a blob may declare.
 const MAX_DIM: u32 = 1024;
@@ -53,6 +59,9 @@ pub struct VoxelSet {
     /// The map cell's whole data word by index, for the solid voxels whose cell carries one other
     /// than its material's (a block's rotation, a pressed block's value).
     pub words: BTreeMap<u32, u32>,
+    /// Whether the words hold their quarter turns in a cornerstone lot's own frame, as version 3
+    /// does, an unturned block's word among them; else as the world showed them.
+    pub lot_words: bool,
     /// Voxels left out because their key names no entry of the current palette.
     pub unresolved: usize,
 }
@@ -64,7 +73,7 @@ pub enum BlobError {
     /// The blob does not start with [`MAGIC`].
     #[error("not a voxel blob")]
     BadMagic,
-    /// The version byte is not [`VERSION`].
+    /// The version byte is none this module reads.
     #[error("voxel blob version {0} is not supported")]
     UnsupportedVersion(u8),
     /// The blob ends in the middle of a field.
@@ -162,6 +171,28 @@ pub fn encode_with_words(
     words: &BTreeMap<u32, u32>,
     catalog: &BlockCatalog,
 ) -> Result<Vec<u8>, BlobError> {
+    encode_as(VERSION_WORDS, dims, voxels, words, catalog)
+}
+
+/// [`encode_with_words`] of a cornerstone whose words hold their quarter turns in the lot's frame
+/// ([`VoxelSet::lot_words`]): version 3 with them.
+pub fn encode_lot(
+    dims: [u32; 3],
+    voxels: &BTreeMap<u32, Block>,
+    words: &BTreeMap<u32, u32>,
+    catalog: &BlockCatalog,
+) -> Result<Vec<u8>, BlobError> {
+    encode_as(VERSION_LOT_WORDS, dims, voxels, words, catalog)
+}
+
+/// Encodes a box, as version `worded` when it has words.
+fn encode_as(
+    worded: u8,
+    dims: [u32; 3],
+    voxels: &BTreeMap<u32, Block>,
+    words: &BTreeMap<u32, u32>,
+    catalog: &BlockCatalog,
+) -> Result<Vec<u8>, BlobError> {
     let words: Vec<(u32, u32)> = (words.iter())
         .filter(|(index, _)| voxels.get(index).is_some_and(|block| !block.is_air()))
         .map(|(&index, &word)| (index, word))
@@ -199,11 +230,7 @@ pub fn encode_with_words(
     }
     let mut out = Vec::with_capacity(16 + keys.len() * 48 + coded.len() * 3);
     out.extend_from_slice(&MAGIC);
-    out.push(if words.is_empty() {
-        VERSION
-    } else {
-        VERSION_WORDS
-    });
+    out.push(if words.is_empty() { VERSION } else { worded });
     for edge in dims {
         write_uleb(u64::from(edge), &mut out);
     }
@@ -294,7 +321,7 @@ pub fn decode(bytes: &[u8], catalog: &BlockCatalog) -> Result<VoxelSet, BlobErro
         data: &bytes[MAGIC.len()..],
     };
     let version = reader.byte()?;
-    if version != VERSION && version != VERSION_WORDS {
+    if !(VERSION..=VERSION_LOT_WORDS).contains(&version) {
         return Err(BlobError::UnsupportedVersion(version));
     }
     let dims = check_dims([reader.uleb()?, reader.uleb()?, reader.uleb()?])?;
@@ -376,10 +403,10 @@ pub fn decode(bytes: &[u8], catalog: &BlockCatalog) -> Result<VoxelSet, BlobErro
             None => unresolved += 1,
         }
     }
-    let words = if version == VERSION_WORDS {
-        read_words(&mut reader, volume, &voxels)?
-    } else {
+    let words = if version == VERSION {
         BTreeMap::new()
+    } else {
+        read_words(&mut reader, volume, &voxels)?
     };
     if reader.remaining() > 0 {
         return Err(BlobError::TrailingBytes(reader.remaining()));
@@ -388,11 +415,12 @@ pub fn decode(bytes: &[u8], catalog: &BlockCatalog) -> Result<VoxelSet, BlobErro
         dims,
         voxels,
         words,
+        lot_words: version == VERSION_LOT_WORDS,
         unresolved,
     })
 }
 
-/// A version 2 blob's words, those on a solid voxel of `voxels` kept.
+/// A version 2 or 3 blob's words, those on a solid voxel of `voxels` kept.
 fn read_words(
     reader: &mut Reader<'_>,
     volume: u64,
@@ -573,7 +601,7 @@ mod tests {
             (b"tvo".to_vec(), BlobError::BadMagic),
             (b"TVOX\x01".to_vec(), BlobError::BadMagic),
             (b"tvox".to_vec(), BlobError::Truncated),
-            (b"tvox\x03".to_vec(), BlobError::UnsupportedVersion(3)),
+            (b"tvox\x04".to_vec(), BlobError::UnsupportedVersion(4)),
             (blob([0, 1, 1], &[0, 0]), BlobError::BadDims([0, 1, 1])),
             (
                 blob([2000, 1, 1], &[0, 0]),

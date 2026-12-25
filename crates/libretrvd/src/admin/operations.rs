@@ -149,6 +149,7 @@ impl Backend {
                 }
                 existing(store, id)?;
                 host.discard_unsaved(id);
+                host.discard_cornerstones(id);
                 Ok(Some(store.erase_account(actor, id)?))
             })
             .await?

@@ -1,17 +1,18 @@
 //! Cornerstone placement, editing and saving.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use libretrv_store::{Aabb, WorldKind};
 use libretrv_world::{
-    Block, BlockChange, BlockPos, CornerstoneRejection, CornerstoneSettings, EditTarget, EntityId,
-    PlotSpec, PlotState, RejectReason, SessionId, WorldError, WorldEvent, wear::BlockTool,
+    Block, BlockChange, BlockPos, ContainerKind, CornerstoneRejection, CornerstoneSettings,
+    EditTarget, EntityId, Inventory, ItemStack, PlayerSeed, PlotSpec, PlotState, RejectReason,
+    SessionId, WorldError, WorldEvent, inventory::Container, wear::BlockTool,
 };
 
 use crate::common::{
-    BLUE, EAST, FixedTierWorld, GLASS, HIGH, Harness, RAISED, RED, STONE, SURFACE, TURNED, WEST,
-    admin, plot_at, recipients, to, tuning,
+    BLUE, EAST, FAR, FixedTierWorld, GLASS, HIGH, Harness, RAISED, RED, STONE, SURFACE, TURNED,
+    WEST, admin, ids, plot_at, recipients, to, tuning,
 };
 
 const STATION: &str = "placeable/crafting/forge_interactive";
@@ -581,16 +582,29 @@ fn build_rotates_to_plot_facing() {
         .create_world(&mut t.store, "adventure-1", WorldKind::Adventure, Some(1))
         .unwrap()
         .id;
-    t.join(1, alice);
+    let framework = ItemStack::new("placeable/frameworks/test", 1);
+    let mut bag = Inventory::new().with(Container::new(ContainerKind::Build, 1));
+    bag.put_new(ContainerKind::Build, 0, &framework, &ids())
+        .unwrap();
+    let seed = PlayerSeed::new(alice).with_inventory(bag);
+    t.registry
+        .join_hub(&mut t.store, SessionId(1), seed)
+        .unwrap();
     t.place(1, EAST).unwrap();
     let build = [
         (BlockPos::new(49, SURFACE + 1, 51), RED),
         (BlockPos::new(50, SURFACE + 2, 48), GLASS),
         (BlockPos::new(61, SURFACE, 63), Block::Air),
     ];
-    for (pos, block) in build {
+    for (pos, block) in [build[0], build[2]] {
         t.edit(1, pos, block).unwrap();
     }
+    // The glass is a framework's.
+    let (pos, block) = build[1];
+    let cells = [BlockChange { pos, block }];
+    t.registry
+        .build_framework(SessionId(1), pos, &framework.prefab, &cells)
+        .unwrap();
     // Moving to the adventure world picks it up, so it can be placed there.
     let decision = t
         .registry
@@ -610,6 +624,9 @@ fn build_rotates_to_plot_facing() {
         let (x, z) = (pos.x - EAST[0], pos.z - EAST[1]);
         let turned = BlockPos::new(TURNED[0] + z, pos.y, TURNED[1] + 15 - x);
         assert_eq!(t.instance(adventure).block_at(turned), block, "{pos}");
+        // Placed unturned, each block turned a quarter with the lot.
+        let cell = t.instance(adventure).cell_at(turned, false).unwrap();
+        assert_eq!(cell.data >> 27, u32::from(!block.is_air()), "{pos}");
     }
     // Picked up, it can be neither saved nor removed again.
     t.registry
@@ -627,6 +644,74 @@ fn build_rotates_to_plot_facing() {
         t.registry.save_cornerstone(&mut t.store, SessionId(9)),
         Err(WorldError::UnknownSession(SessionId(9)))
     ));
+}
+
+/// A save from before turns were kept in the lot's frame shows them as saved on any plot, until its
+/// owner builds: what the plot showed then turns with the lot from there on, a block saved without
+/// a word too.
+#[test]
+fn older_save_turns_once_built_on() {
+    // A block turned twice beside an unturned one, and two unturned ones: the first format, which
+    // has no words.
+    for (saved, then) in [([2, 0], [1, 3]), ([0, 0], [3, 3])] {
+        older_save_turns(saved, then);
+    }
+}
+
+/// Two red blocks of an older save that show the quarter turns `saved` on every plot, and `then` on
+/// one facing 0 once built on at one facing 1.
+fn older_save_turns(saved: [u32; 2], then: [u32; 2]) {
+    let mut t = Harness::plotted();
+    let alice = t.account("Alice");
+    let blocks = &t.registry.content().blocks;
+    let own = libretrv_world::block_cell(blocks, RED).unwrap().data;
+    let turned = |turns: [u32; 2]| turns.map(|quarters| own | quarters << 27);
+    // At the lot cells (2, 51, 3) and (3, 51, 3).
+    let index = (51 * 16 + 3) * 16 + 2;
+    let words = [index, index + 1].into_iter().zip(turned(saved));
+    let blob = libretrv_world::voxels::encode_with_words(
+        libretrv_world::LOT_DIMS,
+        &BTreeMap::from([(index, RED), (index + 1, RED)]),
+        &words.filter(|&(_, word)| word != own).collect(),
+        blocks,
+    );
+    let mut cornerstones = t.store.cornerstones();
+    cornerstones
+        .save(alice, 0, None, &blob.unwrap(), None)
+        .unwrap();
+    let adventure = t
+        .registry
+        .create_world(&mut t.store, "adventure-1", WorldKind::Adventure, Some(1))
+        .unwrap()
+        .id;
+    let shown = |t: &Harness, cells: [BlockPos; 2]| {
+        cells.map(|pos| t.instance(adventure).cell_at(pos, false).unwrap().data)
+    };
+    let y = SURFACE + 2;
+    let straight = [2, 3].map(|x| BlockPos::new(FAR[0] + x, y, FAR[1] + 3));
+    let quarter = [2, 3].map(|x| BlockPos::new(TURNED[0] + 3, y, TURNED[1] + 15 - x));
+    t.registry
+        .join(
+            &mut t.store,
+            adventure,
+            SessionId(1),
+            PlayerSeed::new(alice),
+        )
+        .unwrap();
+    for (plot, at) in [(FAR, straight), (TURNED, quarter)] {
+        t.place(1, plot).unwrap();
+        assert_eq!(shown(&t, at), turned(saved), "as saved");
+    }
+    // Built on at the plot of facing 1, then loaded on the one of facing 0.
+    let [first, _] = quarter;
+    t.edit(1, BlockPos::new(first.x, y + 1, first.z), GLASS)
+        .unwrap();
+    assert_eq!(shown(&t, quarter), turned(saved));
+    t.registry
+        .remove_cornerstone(&mut t.store, SessionId(1))
+        .unwrap();
+    t.place(1, FAR).unwrap();
+    assert_eq!(shown(&t, straight), turned(then));
 }
 
 #[test]

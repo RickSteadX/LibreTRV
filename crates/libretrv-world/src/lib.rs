@@ -234,8 +234,8 @@ pub use registry::{
     FlatWorldPlan, FlatWorlds, FlushReport, KilledMob, MAX_STAMP_CELLS, MobsKilled, MobsRemoved,
     MobsSpawned, ObjectPlacement, ObjectRemoval, ObjectsPlaced, ObjectsRemoved, Overflow,
     PlayerSeed, ProtectionSwitch, Registry, RegistryOptions, ResetOutcome, SaveSummary,
-    ServedWorlds, StampOutcome, ToolHits, TransferDecision, TransferOutcome, UnsavedItems,
-    UnstampOutcome, WorldFactory, WorldSpec, WorldTarget, stops_idle, world_expired,
+    ServedWorlds, StampOutcome, ToolHits, TransferDecision, TransferOutcome, UnsavedCornerstones,
+    UnsavedItems, UnstampOutcome, WorldFactory, WorldSpec, WorldTarget, stops_idle, world_expired,
 };
 pub use requirements::HeldTitles;
 pub use revive::REVIVER;

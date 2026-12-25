@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError};
 
-use libretrv_content::tables::{InstaGrower, item_rarity};
+use libretrv_content::tables::{InstaGrower, SPROUT_KIND, item_rarity};
 use libretrv_store::{AccountId, GardenRow, Store, WorldKind};
 use tracing::warn;
 
@@ -13,9 +13,12 @@ use crate::block::Block;
 use crate::club_garden::{ClubPlant, GardenListing, GardenNews};
 use crate::clubs::{LogKind, Permission};
 use crate::columns::column_origin;
+use crate::cornerstone::fixture_id;
 use crate::error::{RejectReason, WorldError};
 use crate::events::{BlockChange, EntityId, Outgoing, SessionId, WorldEvent};
-use crate::garden::{self, GARDEN_PLANT_KIND, Harvested, OPEN_SKY, Reach, Tending};
+use crate::garden::{
+    self, GARDEN_PLANT_KIND, Harvested, OPEN_SKY, RESOURCE_PLANT_KIND, Reach, Tending,
+};
 use crate::gear::Dice;
 use crate::geom::BlockPos;
 use crate::guard::{self, EditCause};
@@ -149,23 +152,60 @@ impl Instance {
     /// The club garden's cell at `pos` was edited by `by`: it is planted no more, its upkeep
     /// entity goes, and a planted cell broken is logged (46, or 47 for a rare plant).
     pub(crate) fn club_plant_edited(&mut self, pos: BlockPos, by: AccountId) -> Vec<Outgoing> {
-        let gone = self.club_upkeep_view(pos);
-        let Some(plant) = self.club_garden.plants.remove(&pos) else {
+        let Some((plant, gone)) = self.club_plant_gone(pos) else {
             return Vec::new();
         };
-        self.club_garden.upkeep.remove(&pos);
-        self.club_garden.touched();
         let name = plant.grown.as_deref().unwrap_or(&plant.seed);
         let entry = match self.rare_name(name) {
             Some(key) => LogKind::GardenDestructionRare.at(0).count(1).text(key),
             None => LogKind::GardenDestructionCommon.at(0).count(1),
         };
         self.club_garden.news.logs.push(entry.by(by));
-        let Some(gone) = gone else {
-            return Vec::new();
+        gone
+    }
+
+    /// The club garden's cell at `pos` is planted no more: its plant, and its upkeep entity taken
+    /// away. The entity goes by its id, as the block that named it is gone by now.
+    fn club_plant_gone(&mut self, pos: BlockPos) -> Option<(ClubPlant, Vec<Outgoing>)> {
+        let plant = self.club_garden.plants.remove(&pos)?;
+        self.club_garden.touched();
+        let gone = self.club_garden.upkeep.remove(&pos).map(|entity| {
+            self.club_garden.news.listed = true;
+            self.to_all(&WorldEvent::ObjectRemoved {
+                id: fixture_id(entity),
+                cell: pos,
+                entity: Some(entity),
+            })
+        });
+        Some((plant, gone.unwrap_or_default()))
+    }
+
+    /// Whether the cell at `pos` still holds the block of `plant`, by its kind. A small plant's or a
+    /// decoration's is of any kind.
+    fn club_plant_stands(&self, pos: BlockPos, plant: &ClubPlant) -> bool {
+        let Some(block) = self.edits.get(pos).filter(|block| !block.is_air()) else {
+            return false;
         };
-        self.club_garden.news.listed = true;
-        self.upkeep_gone(&gone)
+        let own = match &plant.grown {
+            None => Some(SPROUT_KIND),
+            Some(grown) => (self.content.plants.item(grown))
+                .map(|item| item.kind)
+                .filter(|&kind| matches!(kind, RESOURCE_PLANT_KIND | GARDEN_PLANT_KIND)),
+        };
+        let material = block.id().and_then(|id| self.content.blocks.material(id));
+        own.is_none_or(|own| material.is_some_and(|material| material.block_type == own))
+    }
+
+    /// Cells of the world changed. A due sprout under one may have its light now: the next sweep
+    /// looks at it again.
+    pub(crate) fn club_light_changed(&mut self, changed: &[BlockPos]) {
+        let under = |(pos, plant): (&BlockPos, &ClubPlant)| {
+            let over = |at: &BlockPos| (at.x, at.z) == (pos.x, pos.z) && at.y > pos.y;
+            plant.grown.is_none() && changed.iter().any(over)
+        };
+        if self.club_garden.plants.iter().any(under) {
+            self.club_garden.due = i64::MIN;
+        }
     }
 
     /// The name key of the item `path` when it is Rare or rarer (the club log's rare lines).
@@ -226,24 +266,21 @@ impl Instance {
     }
 
     /// The club garden grown to `now`, Unix ms, when due (crate::club_garden). A planted cell
-    /// whose edit is gone (a reset, a terraform) is planted no more. Each sprout due grows by its
-    /// sunlight, a garden plant with an upkeep entity. Each garden plant is tended.
+    /// whose block is gone (a reset, a terraform) or another's (a framework, a stamp) is planted no
+    /// more. Each sprout due grows by its sunlight, a garden plant with an upkeep entity. Each
+    /// garden plant is tended.
     pub(crate) fn tend_club_garden(&mut self, now: i64) -> Vec<Outgoing> {
         if !self.keeps_club_garden() {
             return Vec::new();
         }
         let mut events = Vec::new();
-        let stale: Vec<BlockPos> = (self.club_garden.plants.keys().copied())
-            .filter(|&pos| self.edits.get(pos).is_none_or(Block::is_air))
+        let stale: Vec<BlockPos> = (self.club_garden.plants.iter())
+            .filter(|&(&pos, plant)| !self.club_plant_stands(pos, plant))
+            .map(|(&pos, _)| pos)
             .collect();
         for pos in stale {
-            if let Some(gone) = self.club_upkeep_view(pos) {
-                events.extend(self.upkeep_gone(&gone));
-                self.club_garden.news.listed = true;
-            }
-            self.club_garden.plants.remove(&pos);
-            self.club_garden.upkeep.remove(&pos);
-            self.club_garden.unsaved = true;
+            let gone = self.club_plant_gone(pos);
+            events.extend(gone.into_iter().flat_map(|(_, gone)| gone));
         }
         if now < self.club_garden.due {
             return events;

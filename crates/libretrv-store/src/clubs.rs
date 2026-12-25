@@ -1067,6 +1067,14 @@ fn apply(tx: &Transaction<'_>, change: &ClubChange) -> Result<(ClubId, &'static 
                     params![member.account, ts::now().unix_timestamp()],
                 )?;
             }
+            if was.is_none() {
+                // A new place starts with no builder's name: one of an older database went without
+                // taking its names along.
+                tx.execute(
+                    "DELETE FROM club_zone_builders WHERE club_id = ?1 AND account_id = ?2",
+                    params![member.club, member.account],
+                )?;
+            }
             put_member(tx, member)?;
             let primary = if member.primary { ", primary" } else { "" };
             let note = format!("account:{} rank {}{primary}", member.account, member.rank);

@@ -2,7 +2,7 @@
 //! (`crate::world_threads`).
 
 use libretrv_store::{AccountId, Store};
-use libretrv_world::{Progress, UnsavedItems};
+use libretrv_world::{Progress, UnsavedCornerstones, UnsavedItems};
 use tracing::warn;
 
 use super::WorldHost;
@@ -12,6 +12,7 @@ use crate::world_threads::SeatGuard;
 pub(crate) struct Unsaved {
     account: AccountId,
     items: Option<UnsavedItems>,
+    cornerstones: Option<UnsavedCornerstones>,
     /// Class progress by class wire number.
     progress: Vec<(u32, Progress)>,
     /// Its quest record (`quest_ledger`).
@@ -26,15 +27,18 @@ impl WorldHost {
             return None;
         }
         let items = self.registry.take_unsaved_items(account);
+        let cornerstones = self.registry.take_unsaved_cornerstones(account);
         let classes: Vec<u32> = self.pending_classes(account).collect();
         let progress: Vec<(u32, Progress)> = classes
             .into_iter()
             .filter_map(|class| Some((class, self.progress_due.remove(&(account, class))?)))
             .collect();
         let quests = self.quests_due.remove(&account);
-        (items.is_some() || !progress.is_empty() || quests.is_some()).then_some(Unsaved {
+        let written = items.is_none() && cornerstones.is_none();
+        (!written || !progress.is_empty() || quests.is_some()).then_some(Unsaved {
             account,
             items,
+            cornerstones,
             progress,
             quests,
         })
@@ -46,6 +50,9 @@ impl WorldHost {
         let account = unsaved.account;
         if let Some(items) = unsaved.items {
             self.registry.carry_unsaved_items(account, items);
+        }
+        if let Some(cornerstones) = unsaved.cornerstones {
+            (self.registry).carry_unsaved_cornerstones(store, account, cornerstones);
         }
         for (class, progress) in unsaved.progress {
             self.progress_due.insert((account, class), progress);
@@ -79,7 +86,8 @@ impl WorldHost {
 
     /// Forgets every change of `account` not yet written, inventory, class progress and quests, and
     /// gives back its seat if this host held it: before an admin resets its profile, which they
-    /// must not outlive. Returns whether there were any.
+    /// must not outlive. The reset leaves its cornerstones, so a save of one still waits, with the
+    /// seat. Returns whether there were any.
     pub(crate) fn discard_unsaved(&mut self, account: AccountId) -> bool {
         let items = self.registry.discard_unsaved_items(account);
         let classes: Vec<u32> = self.pending_classes(account).collect();
@@ -87,13 +95,21 @@ impl WorldHost {
             self.progress_due.remove(&(account, *class));
         }
         let quests = self.quests_due.remove(&account).is_some();
-        self.held_seats.remove(&account);
+        self.release_seats();
         items || !classes.is_empty() || quests
+    }
+
+    /// Forgets `account`'s cornerstone saves not yet written, and gives back the seat they held:
+    /// before an admin erases the account.
+    pub(crate) fn discard_cornerstones(&mut self, account: AccountId) {
+        self.registry.take_unsaved_cornerstones(account);
+        self.release_seats();
     }
 
     /// Whether any of `account`'s changes waits for the store.
     fn holds_unsaved(&self, account: AccountId) -> bool {
         self.registry.holds_unsaved_items(account)
+            || self.registry.holds_unsaved_cornerstones(account)
             || self.pending_classes(account).next().is_some()
             || self.quests_due.contains_key(&account)
     }

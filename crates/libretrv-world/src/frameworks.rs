@@ -8,6 +8,9 @@
 use std::collections::BTreeMap;
 
 use crate::block::Block;
+use crate::block_kinds;
+use crate::columns::PROTECTED_CELL_BIT;
+use crate::dungeon_reach::BLOCK_TOOL_POWER;
 use crate::error::WorldError;
 use crate::events::{BlockChange, Outgoing, SessionId};
 use crate::geom::BlockPos;
@@ -16,7 +19,9 @@ use crate::instance::Instance;
 
 impl Instance {
     /// `session`'s player builds a framework whose blocks are `cells`: every player
-    /// present is told the blocks placed. What they are told, and the cells that changed.
+    /// present is told the blocks placed. What they are told, and the cells that changed. One
+    /// that meets a block of the world its player could not mine ([`Instance::unminable`]) is
+    /// refused whole.
     pub(crate) fn build_framework(
         &mut self,
         session: SessionId,
@@ -38,9 +43,13 @@ impl Instance {
             }
             let was = self.block_at(pos);
             let lot = (self.plots.at(pos)).and_then(|plot| plot.cornerstone.as_ref());
-            let planted =
-                lot.is_some_and(|lot| lot.upkeep_view(pos, &self.content().blocks).is_some());
+            let planted = lot
+                .is_some_and(|lot| lot.upkeep_view(pos, &self.content().blocks).is_some())
+                || self.club_upkeep_view(pos).is_some();
             if was != block && !block.is_air() && !planted {
+                if self.unminable(pos) {
+                    return refused(crate::RejectReason::Unbreakable);
+                }
                 permits.push((permit, block, was));
             }
         }
@@ -57,5 +66,19 @@ impl Instance {
         }
         let placed = changes.iter().map(|change| change.pos).collect();
         Ok((self.tell_replaced(changes, &were, None), placed))
+    }
+
+    /// Whether the generated terrain holds a block at `pos` that the block tool may not take: a
+    /// dungeon's barricade or hard wall, bedrock or a protected cell. A liquid is harder than the
+    /// tool too, but blocks are placed into it.
+    fn unminable(&self, pos: BlockPos) -> bool {
+        let shown = (self.is_generated(pos))
+            .then(|| self.cell_at(pos, self.is_open()))
+            .flatten();
+        shown.is_some_and(|cell| {
+            let hardness = block_kinds::hardness(cell.kind, block_kinds::variant(cell.data));
+            let hard = hardness > BLOCK_TOOL_POWER && !block_kinds::liquid(cell.kind);
+            cell.is_solid() && (hard || cell.data & PROTECTED_CELL_BIT != 0)
+        })
     }
 }

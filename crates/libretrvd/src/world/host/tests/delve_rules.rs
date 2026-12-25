@@ -10,7 +10,7 @@ use libretrv_world::abilities::AbilityInput;
 use libretrv_world::ability_entities::ShotHit;
 use libretrv_world::delves::{DelveData, DelveOrder};
 use libretrv_world::{
-    Block, BlockPos, DelveKind, ItemStack, PROTECTED_CELL_BIT, Position, Rotation,
+    Block, BlockPos, DelveKind, ItemStack, PROTECTED_CELL_BIT, Position, Rotation, block_kinds,
 };
 
 use super::*;
@@ -304,7 +304,7 @@ fn delve_bars_mounts_and_placing() {
         );
         assert_eq!(blue(&f, session), if placed { 4 } else { 5 });
     }
-    // Digging: an unprotected cell of the ground under her is taken.
+    // Digging: an unprotected cell of the ground under her, not too hard for the tool, is taken.
     let [x, y, z] = cell_of(feet(&f, 1));
     let instance = f.host.registry.instance(world).unwrap();
     let dug = (1..=6)
@@ -313,7 +313,11 @@ fn delve_bars_mounts_and_placing() {
         })
         .find(|&pos| {
             let cell = instance.cell_at(build::block_pos(pos), false);
-            cell.is_some_and(|cell| cell.kind != 0 && cell.data & PROTECTED_CELL_BIT == 0)
+            cell.is_some_and(|cell| {
+                let hardness = block_kinds::hardness(cell.kind, block_kinds::variant(cell.data));
+                let soft = hardness <= build::BLOCK_TOOL_POWER;
+                cell.kind != 0 && soft && cell.data & PROTECTED_CELL_BIT == 0
+            })
         })
         .expect("an unprotected cell of the start room's ground");
     f.host.build(

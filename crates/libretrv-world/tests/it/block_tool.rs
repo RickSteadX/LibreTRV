@@ -21,9 +21,10 @@ use libretrv_world::inventory::Container;
 use libretrv_world::mobs::TICK;
 use libretrv_world::wear::BlockTool;
 use libretrv_world::{
-    Block, BlockCatalog, BlockChange, BlockKey, BlockPos, ContainerKind, EntityId, Inventory,
-    MobAttack, NO_ITEM_CELL_BIT, Outgoing, PlayerSeed, Position, Ranged, Rotation, SessionId,
-    ToolHits, WorldContent, WorldError, WorldEvent,
+    Block, BlockCatalog, BlockChange, BlockKey, BlockPos, ContainerKind, EditRejection, EntityId,
+    Inventory, ItemStack, MobAttack, NO_ITEM_CELL_BIT, Outgoing, PROTECTED_CELL_BIT, PlayerSeed,
+    Position, Ranged, RejectReason, Rotation, SessionId, ToolHits, WorldContent, WorldError,
+    WorldEvent,
 };
 
 use crate::columns::{terrain, terrain_with};
@@ -684,6 +685,58 @@ fn recipe_ore_gives_glowing_recipe() {
     assert_eq!(inventory.count_of(RECIPE), 1);
 }
 
+/// A barricade and a cell with bit 30 stay when a client confirms them broken, and a framework that
+/// meets either is refused whole. One over water is built.
+#[test]
+fn unminable_blocks_stay() {
+    let cell = |kind, data| Cell {
+        kind,
+        data,
+        light: 0,
+    };
+    let kept = [cell(157, 0), cell(3, PROTECTED_CELL_BIT | 2)];
+    let water = BlockPos::new(40, 20, 38);
+    let extra = [
+        ([6, 20, 6], kept[0]),
+        ([7, 20, 6], kept[1]),
+        ([8, 20, 6], cell(65, 0)),
+    ];
+    let mut t = harness_of(terrain_with(&extra), drop_content());
+    let alice = t.account("Alice");
+    let bag = Inventory::new().with(Container::new(ContainerKind::Build, 3));
+    let seed = PlayerSeed::new(alice).with_inventory(bag);
+    t.registry
+        .join_hub(&mut t.store, SessionId(1), seed)
+        .unwrap();
+    let held = [ItemStack::new(BLUE_ITEM, 2)];
+    t.registry
+        .grant_items(&mut t.store, alice, &held, &[])
+        .unwrap();
+    let block = Block::Palette(t.registry.content().blocks.item_block(BLUE_ITEM).unwrap());
+    let build = |t: &mut Harness, met| {
+        let cells = [met, AIR].map(|pos| BlockChange { pos, block });
+        let built = t
+            .registry
+            .build_framework(SessionId(1), met, BLUE_ITEM, &cells);
+        built.map(|(_, placed)| placed)
+    };
+    let stays = |refused: WorldError| {
+        matches!(refused, WorldError::EditRejected(EditRejection { reason, .. })
+            if reason == RejectReason::Unbreakable)
+    };
+    for (x, kept) in (38..).zip(kept) {
+        let pos = BlockPos::new(x, 20, 38);
+        let gone = t
+            .registry
+            .break_block(SessionId(1), pos, TOOL, Instant::now());
+        assert!(stays(gone.unwrap_err()), "{pos}");
+        assert!(stays(build(&mut t, pos).unwrap_err()), "{pos}");
+        assert_eq!(t.hub().cell_at(pos, false), Some(kept));
+    }
+    assert_eq!(t.hub().edit_count(), 0);
+    assert_eq!(build(&mut t, water).unwrap(), [AIR, water]);
+}
+
 #[test]
 fn ore_ignores_basic_attack() {
     // Formicite, the resource block of value 1: hardness 200, 80 to wear.
@@ -790,7 +843,7 @@ fn drop_content() -> Arc<WorldContent> {
 
 #[test]
 fn broken_block_fills_build_bag() {
-    // At local (6 to 13, 20, 6) of each made-up column: highlands grass, glass and a dungeon wall
+    // At local (6 to 13, 20, 6) of each made-up column: highlands grass, glass and a colour block
     // with the no-item bit, and a sprout. Then voxels of hue 80 degrees and 20 degrees (an RGB match would give
     // yellow and orange), a common ore and a voxel of Primal Blue's hue. Twelve grass sit at
     // local (2 to 13, 20, 10).
@@ -803,7 +856,7 @@ fn broken_block_fills_build_bag() {
         cell(2, 0),
         cell(18, NO_ITEM_CELL_BIT),
         cell(62, 0),
-        cell(23, NO_ITEM_CELL_BIT | 0x5C_5C5A),
+        cell(21, NO_ITEM_CELL_BIT | 0x5C_5C5A),
         cell(21, 0xAA_FF00),
         cell(21, 0xFF_5500),
         cell(27, 0),
@@ -854,7 +907,7 @@ fn broken_block_fills_build_bag() {
     t.registry.edit_block(SessionId(1), placed, blue).unwrap();
     assert_eq!(take(&mut t, placed), (1, vec![]));
     assert_eq!(held(&t, BLUE_ITEM), 1);
-    // The bit, the sprout and the dungeon wall give nothing.
+    // The bit and the sprout give nothing.
     for x in 1..=3 {
         assert_eq!(take(&mut t, at(x)), (0, vec![]), "{x}");
     }

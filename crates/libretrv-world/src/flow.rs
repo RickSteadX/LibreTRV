@@ -846,6 +846,17 @@ impl Instance {
         (inside, shown)
     }
 
+    /// The ground of the map columns `columns` is about to be made anew (a terraform): every flowed
+    /// cell in them goes, and their loose liquid runs anew as the world sends them again. Returns
+    /// where those cells were.
+    pub(crate) fn unlay_ground(&mut self, columns: &[[i32; 2]]) -> Vec<BlockPos> {
+        let flow = &mut self.flow;
+        flow.loaded.retain(|origin| !columns.contains(origin));
+        flow.waiting.retain(|origin| !columns.contains(origin));
+        let unlaid = columns.iter().map(|&column| self.unlay_column(column).0);
+        unlaid.collect::<Vec<_>>().concat()
+    }
+
     /// Takes the flowed cell shown at `pos` away, as a sponge does ([`Instance::soak`]): whether
     /// one showed there.
     pub(crate) fn take_flowed(&mut self, pos: BlockPos) -> bool {

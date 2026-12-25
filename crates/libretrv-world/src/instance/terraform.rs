@@ -9,6 +9,7 @@ use tracing::warn;
 use super::Instance;
 use crate::club_world::{ClubTemplate, ClubZone};
 use crate::clubs::SharedClubs;
+use crate::columns::block_cell;
 use crate::error::WorldError;
 use crate::events::{Outgoing, SessionId};
 use crate::geom::BlockPos;
@@ -73,7 +74,8 @@ impl Instance {
     /// The terraform of `area`'s zone into `zone`, its ground made by `generator`, at `now`
     /// (`crate::Registry::terraformed`, its objects gone already). The template and the zone grid
     /// take the zone, and the ground is `generator`'s from now on. The block edits whose column is
-    /// the zone's go and are written at once. The followers in the area come back under new ids.
+    /// the zone's go and are written at once. The area's flowed liquid goes, and what still feeds
+    /// one runs again. The followers in the area come back under new ids.
     pub(crate) fn make_terraform(
         &mut self,
         store: &mut Store,
@@ -82,6 +84,8 @@ impl Instance {
         area: &Area,
         now: Instant,
     ) -> Result<(Vec<Outgoing>, usize), WorldError> {
+        // Off the ground they lie on, while it still stands.
+        let flowed = self.unlay_ground(&area.columns);
         let Some(world) = self.club.as_mut() else {
             return Ok((Vec::new(), 0));
         };
@@ -101,9 +105,25 @@ impl Instance {
             .flat_map(|&origin| self.edits.positions_in_column(origin))
             .filter(|pos| area.holds(zones, pos.x, pos.z))
             .collect();
+        let mut woken: Vec<BlockPos> = (flowed.into_iter())
+            .filter(|pos| !area.holds(zones, pos.x, pos.z))
+            .collect();
         for &pos in &edited {
             self.edits.remove(pos);
         }
+        // A neighbouring zone's flow in the area, and its liquids beside the new ground.
+        let liquids = self.content.data.liquids();
+        let wet = |&pos: &BlockPos| {
+            let cell =
+                (self.edits.get(pos)).and_then(|block| block_cell(&self.content.blocks, block));
+            cell.is_some_and(|cell| liquids.wets(cell.kind))
+        };
+        let left = (area.columns.iter()).flat_map(|&origin| self.edits.positions_in_column(origin));
+        woken.extend(left.filter(wet));
+        let origin = self.flow.origin();
+        self.wake_liquids(&woken, origin);
+        // A sprout its old zone kept in the dark may have its light.
+        self.club_garden.due = i64::MIN;
         let inside = |at: [f32; 3]| {
             let column = [at[0].floor() as i32, at[2].floor() as i32];
             let origin = column.map(|v| v.div_euclid(crate::COLUMN_EDGE) * crate::COLUMN_EDGE);

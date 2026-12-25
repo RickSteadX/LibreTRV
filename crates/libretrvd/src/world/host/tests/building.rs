@@ -159,6 +159,22 @@ fn drag_places_turned_line() {
         }
     }
 
+    // A stamp over the note, taken back: the note as it was pressed.
+    let blue = f.host.registry.content().blocks.item_block(BLUE).unwrap();
+    let over = libretrv_world::BlockChange {
+        pos: cell,
+        block: Block::Palette(blue),
+    };
+    let (server, hub) = (Actor::server(), f.hub);
+    let stamp = (f.host.registry).admin_stamp(&mut f.store, server, hub, &[over], None);
+    let stamped = stamp.unwrap().previous;
+    let server = Actor::server();
+    (f.host.registry)
+        .admin_unstamp(&mut f.store, server, hub, &stamped, None)
+        .unwrap();
+    let back = f.host.registry.instance(hub).unwrap().cell_at(cell, false);
+    assert_eq!(back.unwrap().data, 0x0100_0000 | 53);
+
     // Rule 0x01 off any cornerstone, in the hub: the cell back to the placer alone, the block
     // kept.
     grant(&mut f, alice, PLOTTED, 1);

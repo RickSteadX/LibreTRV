@@ -64,6 +64,85 @@ fn garden_content(seed: &str, plant: &str) -> Arc<libretrv_world::WorldContent> 
     Arc::new(content)
 }
 
+/// A due sprout that needs the sun waits under a roof and grows once the roof goes. The grown
+/// plant broken takes its upkeep entity with it. A sprout stamped over is planted no more: its time
+/// comes and the block stays.
+#[test]
+fn roofed_sprout_waits_for_sun() {
+    use libretrv_world::{BlockChange, WorldEvent};
+
+    let (seed, flower) = ("item/plantseed/zq_flower", "plant/zq_flower");
+    let mut content = Arc::unwrap_or_clone(garden_content(seed, flower));
+    content.plants.sprouts[0].outcomes[0].light = [8, 15];
+    let (mut f, [_, member, _], _, world, _) = clubs_fixture_over(Arc::new(content));
+    let day = 20_765 * 24 * HOUR;
+    let clock = |f: &mut Fixture, ms| f.host.registry.set_wall_clock(Instant::now(), ms);
+    let think = |f: &mut Fixture, ms: u64| {
+        let now = Instant::now() + Duration::from_millis(30_000 + ms);
+        f.host.think(&mut f.store, now);
+    };
+    clock(&mut f, day);
+    let _to_member = join_in(&mut f, world, MEMBER, member);
+    let seeds = [libretrv_world::ItemStack::new(seed, 2)];
+    (f.host)
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "test",
+            member,
+            &seeds,
+            "test",
+        )
+        .unwrap();
+    let blocks = &f.host.registry().content().blocks;
+    let block = Block::Palette(blocks.ids_of_path(tables::PLACEHOLDER_BLOCKS[3])[0]);
+    let session = SessionId(MEMBER);
+    let plant = |f: &mut Fixture, pos: BlockPos| {
+        let place = BuildRequest::Place {
+            pos: pos.to_array(),
+            item: seed.as_bytes().to_vec().into(),
+            to: None,
+            tool: 0,
+        };
+        f.host.build(&mut f.store, session, place, Instant::now());
+    };
+    let planted = |f: &Fixture| -> Vec<(BlockPos, bool)> {
+        let instance = f.host.registry().instance(world).unwrap();
+        let garden = instance.club_garden();
+        garden
+            .map(|(pos, plant)| (pos, plant.grown.is_some()))
+            .collect()
+    };
+    let (pos, _) = beside_spawn(&f, world, 2);
+    let roof = BlockPos::new(pos.x, pos.y + 3, pos.z);
+    f.host.registry.edit_block(session, roof, block).unwrap();
+    plant(&mut f, pos);
+    clock(&mut f, day + 5 * HOUR);
+    think(&mut f, 1_000);
+    think(&mut f, 2_000);
+    assert_eq!(planted(&f), [(pos, false)], "its time came in the dark");
+    let open = f.host.registry.edit_block(session, roof, Block::Air);
+    assert!(open.unwrap().change.is_some());
+    clock(&mut f, day + 5 * HOUR + 10_000);
+    think(&mut f, 3_000);
+    assert_eq!(planted(&f), [(pos, true)]);
+
+    let broken = f.host.registry.edit_block(session, pos, Block::Air);
+    let gone = |event: &WorldEvent| matches!(event, WorldEvent::ObjectRemoved { cell, .. } if *cell == pos);
+    assert!(broken.unwrap().events.iter().any(|out| gone(&out.event)));
+
+    plant(&mut f, pos);
+    let over = [BlockChange { pos, block }];
+    (f.host.registry)
+        .admin_stamp(&mut f.store, Actor::server(), world, &over, None)
+        .unwrap();
+    clock(&mut f, day + 10 * HOUR);
+    think(&mut f, 4_000);
+    assert_eq!(planted(&f), []);
+    let instance = f.host.registry().instance(world).unwrap();
+    assert_eq!(instance.block_at(pos), block);
+}
+
 /// A member plants in its club's world up to the cap, the next is refused with the client's
 /// max-gardening text, and another member, its rank's Gardening taken, cannot harvest the ready
 /// plant, which the planter then harvests (logged 48).

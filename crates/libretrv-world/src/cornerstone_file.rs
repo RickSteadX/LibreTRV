@@ -1,6 +1,7 @@
 //! Cornerstone files, `trv-cornerstone/1`: a build in a lot's own frame ([`LOT_DIMS`]: facing 0,
 //! the floor at y [`BAND_BELOW`]) and the objects standing in it, for trvd to
-//! import into a slot.
+//! import into a slot. A cell's quarter turn, bits 27 and 28 of its data word, is in that frame too:
+//! a build read off a plot of another facing is turned back by it, cells and words alike.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -11,10 +12,14 @@ use serde_json::{Map, Value, json};
 
 use crate::block::Block;
 use crate::block_kinds::variant;
+use crate::columns::block_cell;
 use crate::content::WorldContent;
 pub use crate::cornerstone::Fixture;
 use crate::cornerstone::{BAND_BELOW, LOT_DIMS};
 use crate::geom::linear_index;
+
+/// The bits of a data word the building tool sets: what the block hangs on and its quarter turn.
+const TOOL_BITS: u32 = 0x1F00_0000;
 
 /// The format name in the `meta` record.
 pub const FORMAT: &str = "trv-cornerstone/1";
@@ -51,6 +56,8 @@ pub struct FileError(pub usize, pub &'static str);
 pub struct LotBuild {
     /// The cells' blocks, by index in [`LOT_DIMS`]; a fixture's cell is air.
     pub voxels: BTreeMap<u32, Block>,
+    /// The cells' data words, by index, their turns in the lot's frame; none for a stand-in.
+    pub words: BTreeMap<u32, u32>,
     /// The objects standing in the lot, each with its prefab as the install spells it and the
     /// item it is placed from.
     pub fixtures: Vec<Fixture>,
@@ -159,6 +166,7 @@ impl CornerstoneFile {
     pub fn build(&self, content: &WorldContent) -> Result<LotBuild, BuildError> {
         let mut build = LotBuild::default();
         for cell in &self.cells {
+            let index = linear_index(cell.cell, LOT_DIMS);
             let block = if cell.kind == 0 {
                 Block::Air
             } else {
@@ -171,11 +179,18 @@ impl CornerstoneFile {
                 let nearest = nearest.ok_or(BuildError::NoBlock(cell.cell, cell.kind))?;
                 build.stand_ins += usize::from(!nearest.same_type);
                 build.farthest_colour = build.farthest_colour.max(nearest.distance);
-                Block::Palette(nearest.id)
+                let block = Block::Palette(nearest.id);
+                // An unturned cell keeps its word too, for the plots of other facings. Another kind
+                // reads the bits another way.
+                if nearest.same_type
+                    && let Some(own) = block_cell(&content.blocks, block)
+                {
+                    let word = own.data | cell.data & TOOL_BITS;
+                    build.words.insert(index, word);
+                }
+                block
             };
-            build
-                .voxels
-                .insert(linear_index(cell.cell, LOT_DIMS), block);
+            build.voxels.insert(index, block);
         }
         for fixture in &self.fixtures {
             let placed = match &fixture.item {

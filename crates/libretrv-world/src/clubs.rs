@@ -752,9 +752,14 @@ impl Club {
                 };
             }
         }
-        let members = members
+        let members: BTreeMap<_, _> = members
             .into_iter()
             .filter_map(|row| Some((row.account, member_of_row(&row)?)))
+            .collect();
+        // A builder without a place is one whose place went before that took the name with it.
+        let builders = builders
+            .into_iter()
+            .filter(|(_, account)| members.contains_key(account))
             .collect();
         let progress = Progress::of_row(&club);
         Self {
@@ -1557,6 +1562,25 @@ impl Plan {
     fn say(&mut self, key: &'static str) {
         self.lines.push(lines::Line::bare(key));
     }
+
+    /// `account`'s place in `club` goes, and its name among the builders of every zone with it: an
+    /// officer names, or takes out, only an account that has a place.
+    fn take_place(&mut self, club: &Club, account: AccountId) {
+        let id = club.id;
+        for (&zone, _) in (club.zones.iter()).filter(|(_, zone)| zone.builders.contains(&account)) {
+            self.changes.push(ClubChange::Builder {
+                club: id,
+                zone,
+                account,
+                on: false,
+            });
+            self.zoned.insert((id, zone));
+        }
+        self.changes
+            .push(ClubChange::RemoveMember { club: id, account });
+        self.touched.insert(id);
+        self.removed.push((id, account));
+    }
 }
 
 /// The clubs and their rules.
@@ -2062,12 +2086,7 @@ impl Book {
                 if found.members.get(&actor).map(|m| m.rank) != Some(Rank::INVITED) {
                     return Err(ClubRefusal::NotInvited);
                 }
-                plan.changes.push(ClubChange::RemoveMember {
-                    club,
-                    account: actor,
-                });
-                plan.touched.insert(club);
-                plan.removed.push((club, actor));
+                plan.take_place(found, actor);
             }
             Command::Leave { club } => {
                 let found = self.live(club)?;
@@ -2093,12 +2112,7 @@ impl Book {
                     plan.changes
                         .push(Self::changed(found, heir, |m| m.rank = Rank::MASTER));
                 }
-                plan.changes.push(ClubChange::RemoveMember {
-                    club,
-                    account: actor,
-                });
-                plan.touched.insert(club);
-                plan.removed.push((club, actor));
+                plan.take_place(found, actor);
                 plan.badges.insert(actor);
                 self.log(&mut plan, club, LogKind::MemberLeft.at(at).by(actor));
             }
@@ -2116,12 +2130,7 @@ impl Book {
                 if member.rank >= standing.rank {
                     return Err(ClubRefusal::RankTooLow);
                 }
-                plan.changes.push(ClubChange::RemoveMember {
-                    club,
-                    account: target,
-                });
-                plan.touched.insert(club);
-                plan.removed.push((club, target));
+                plan.take_place(found, target);
                 plan.badges.insert(target);
                 let kicked = LogKind::MemberKicked.at(at).by(actor).on(target);
                 self.log(&mut plan, club, kicked);
@@ -3014,6 +3023,56 @@ mod tests {
             text: "ZQBASE".to_owned(),
         };
         ask(store, book, c, freed).unwrap();
+    }
+
+    /// A named builder that is kicked builds no more, here and after a reload; one whose place an
+    /// older database took without its name does not either.
+    #[test]
+    fn kicked_builder_builds_no_more() {
+        const ZONE: u32 = 7;
+        let mut store = Store::open_in_memory().unwrap();
+        let operator = Actor::Admin { uid: 1, pid: 1 };
+        let mut allow = |glyph: &str| store.accounts().allow(operator, glyph, None).unwrap().id;
+        let [a, b, c] = ["zq-a", "zq-b", "zq-c"].map(&mut allow);
+        let mut book = Book::new(Data::builtin().clubs().clone());
+        let (store, book) = (&mut store, &mut book);
+        ask(store, book, a, create("Zq Crew")).unwrap();
+        let club = book.clubs_of(a)[0];
+        let by_account = Command::SetZoneRestrictType {
+            club,
+            zone: ZONE,
+            by_account: true,
+        };
+        ask(store, book, a, by_account).unwrap();
+        for target in [b, c] {
+            ask(store, book, a, invite(club, target)).unwrap();
+            ask(store, book, target, Command::Accept { club }).unwrap();
+            let builder = Command::SetZoneBuilder {
+                club,
+                zone: ZONE,
+                target,
+                on: true,
+            };
+            ask(store, book, a, builder).unwrap();
+        }
+        let builds =
+            |book: &Book| [b, c].map(|account| book.builds(club, account, ZONE, PLACE_DAMAGE));
+        assert_eq!(builds(book), [true, true]);
+
+        let kicked = ask(store, book, a, Command::Kick { club, target: b }).unwrap();
+        assert_eq!(kicked.zoned, BTreeSet::from([(club, ZONE)]));
+        assert_eq!(builds(book), [false, true]);
+        let reloaded = |store: &mut Store| Book::load(store, book.data().clone()).unwrap();
+        assert_eq!(builds(&reloaded(store)), [false, true]);
+        let left = ClubChange::RemoveMember { club, account: c };
+        store.clubs().write(operator, None, &[left]).unwrap();
+        let book = &mut reloaded(store);
+        assert_eq!(builds(book), [false, false]);
+        // Back in the club, it builds once an officer names it again, not before.
+        ask(store, book, a, invite(club, c)).unwrap();
+        ask(store, book, c, Command::Accept { club }).unwrap();
+        assert_eq!(builds(book), [false, false]);
+        assert_eq!(builds(&reloaded(store)), [false, false]);
     }
 
     #[test]
