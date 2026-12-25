@@ -39,6 +39,13 @@ tagged:
   lockbox_titles_uncommon: {src: inferred, tag: lootbox_title_uncommon}
   # The 5-star title (item/consumable/titles/lootbox_titles_5star) stays out.
   lockbox_titles_rare: {src: inferred, tag: lootbox_title_rare, except: [item/consumable/titles/lootbox_titles_5star]}
+  # The Battle Mode Box: "a random, time-limited Banner which increases your stats when in Battle Mode" (its text).
+  lockbox_standard_rare: {src: inferred, under: [equipment/banner/pvp/]}
+  # The Classic Battle Box: a banner (wiki), those of the arena's six styles.
+  lockbox_arena_001:
+    src: wiki
+    under: [equipment/banner/allrounder_, equipment/banner/flagrunner_, equipment/banner/helpinghands_,
+      equipment/banner/sniper_, equipment/banner/tank_, equipment/banner/teamplayer_]
 
 # The ring boxes (0x31C): the entity a box's use spawns carries the tag ring<Rarity><Stat>. The box
 # gives a generated ring of the stat's KItemType, sent whole as every official ring is. It's at the
@@ -434,7 +441,35 @@ tables:
       - {p: 10, table: chaos_chaotic}
   # The Starter Chaos Chest (chaoschest_starter_notrade) has its own tags and no source for them; each draws
   # the Chaos Chest's table at the same odds.
-  chaoschest_commonitems_starter: {src: chosen, rows: [{p: 1, table: chaoschest_commonitems}]}
+  chaoschest_commonitems_starter:   # Trovesaurus
+    src: wiki
+    rows:
+      - {p: 1, item: item/unlocker/recipe_block_texture}
+      - {p: 1, item: item/lootbox/chaoschest_starter_notrade, n: [5, 5]}
+      - {p: 1, item: item/unlocker/recipe_block_plain, n: [5, 5]}
+      - {p: 1, item: item/unlocker/recipe_block_metal, n: [5, 5]}
+      - {p: 1, item: item/unlocker/recipe_block_glass, n: [5, 5]}
+      - {p: 1, item: item/unlocker/style_omni, n: [5, 5]}
+      - {p: 1, item: item/crafting/goldensoul, n: [5, 5]}
+      - {p: 1, item: item/crafting/darksoul, n: [5, 5]}
+      - {p: 1, item: item/crafting/meteor_fragment, n: [10, 10]}
+      - {p: 1, item: item/crafting/blankscroll, n: [15, 15]}
+      - {p: 1, item: item/crafting/diamond, n: [25, 25]}
+      - {p: 1, item: item/crafting/bottle, n: [50, 50]}
+      - {p: 1, item: item/crafting/robotparts, n: [50, 50]}
+      - {p: 1, item: item/crafting/bones, n: [50, 50]}
+      - {p: 1, item: item/crafting/cupcake, n: [50, 50]}
+      - {p: 1, item: item/crafting/faeriedust, n: [50, 50]}
+      - {p: 1, item: item/crafting/buggoo, n: [75, 75]}
+      - {p: 1, item: item/crafting/ore_rare, n: [75, 75]}
+      - {p: 1, item: item/crafting/seashell, n: [75, 75]}
+      - {p: 1, item: item/crafting/enchwood, n: [100, 100]}
+      - {p: 1, item: item/crafting/mushroomparts, n: [125, 125]}
+      - {p: 1, item: item/crafting/radiantshard, n: [250, 250]}
+      - {p: 1, item: item/crafting/bulb_sun, n: [250, 250]}
+      - {p: 1, item: item/crafting/ore_uncommon, n: [250, 250]}
+      - {p: 1, item: item/crafting/ore_common, n: [500, 500]}
+      - {p: 1, item: item/crafting/flux, n: [1500, 5500]}
   chaoschest_uncommonitems_starter: {src: chosen, rows: [{p: 1, table: chaoschest_uncommonitems}]}
   chaoschest_rareitems_starter: {src: chosen, rows: [{p: 1, table: chaoschest_rareitems}]}
   # The weekly item, fixed: the Chaos Mega-Core, featured for weeks in 2026.
@@ -840,9 +875,10 @@ tables:
   lockbox_tower_spider_spikewalker: {src: inferred, rows: [{p: 100, item: item/mount/spider_spikewalker}]}
   lockbox_tower_caterpillar_tentacle: {src: inferred, rows: [{p: 100, item: item/mount/caterpillar_tentacle}]}
   lockbox_tower_pwny_vengeance: {src: inferred, rows: [{p: 100, item: item/mount/pwny_vengeance}]}
-  lockbox_tower_caterpillar_hydrasnek: {src: inferred, rows: [{p: 100, item: item/mount/caterpillar_hydrasnek}]}
+  # Trovesaurus: rarely the Hydrakken or the Dreadnought instead; the shares are guesses.
+  lockbox_tower_caterpillar_hydrasnek: {src: wiki, rows: [{p: 95, item: item/mount/caterpillar_hydrasnek}, {p: 5, item: item/mount/caterpillar_hydrakken}]}
   lockbox_tower_caterpillar_hydrakken: {src: inferred, rows: [{p: 100, item: item/mount/caterpillar_hydrakken}]}
-  lockbox_tower_log_worldender: {src: inferred, rows: [{p: 100, item: item/mount/log_worldender}]}
+  lockbox_tower_log_worldender: {src: wiki, rows: [{p: 95, item: item/mount/log_worldender}, {p: 5, item: item/mount/mechquad_dreadnought}]}
   lockbox_tower_mechquad_dreadnought: {src: inferred, rows: [{p: 100, item: item/mount/mechquad_dreadnought}]}
 
   # The gem dust and spark boxes (gems/dust_<colour>, gems/amber_<colour>): "Open for a random amount of Water Gem
@@ -921,11 +957,17 @@ tables:
       - {p: 1, item: item/crafting/ore_common, n: [15, 15], src: capture}   # 15 seen, one open
       - {p: 1, item: item/crafting/ore_uncommon}
       - {p: 1, item: item/crafting/ore_rare}
+      - {p: 1, item: item/crafting/ore_cinnabar, n: [10, 10]}   # Trovesaurus, and the block recipes
   lockbox_mining_uncommon:
     src: odds-community
     rows:
       - {p: 1, item: item/crafting/diamond}
       - {p: 1, item: item/crafting/diamondshadow}
+      - {p: 0.4, item: item/unlocker/recipe_block_plain}
+      - {p: 0.4, item: item/unlocker/recipe_block_glass}
+      - {p: 0.4, item: item/unlocker/recipe_block_metal}
+      - {p: 0.4, item: item/unlocker/recipe_block_glow}
+      - {p: 0.4, item: item/unlocker/recipe_block_texture}
   lockbox_mining_rare: {src: odds-community, rows: [{p: 1, item: item/pet/qubesly_diggsly}]}
 
   # The document's world boxes and the boxes whose text names their prizes: odds-community contents, each tier's rows
@@ -942,30 +984,30 @@ tables:
       - {p: 1, item: item/random_style}                     # Style Surprise
   lockbox_adventure_cookiephant:
     src: client
-    rows: [{p: 1, item: item/mount/horse_cookiephant_pink}, {p: 1, item: item/mount/horse_cookiephant_blue}]
+    rows: [{p: 1, item: item/mount/horse_cookiephant_pink}, {p: 1, item: item/mount/horse_cookiephant_blue}, {p: 0.1, item: item/dragon/egg/toyblock}]
   lockbox_adventure_budgie:  # Blue and Pink Budgie Buddy
-    {src: inferred, rows: [{p: 1, item: item/mount/raptor_budgie_blue}, {p: 1, item: item/mount/raptor_budgie_pink}]}
+    {src: inferred, rows: [{p: 1, item: item/mount/raptor_budgie_blue}, {p: 1, item: item/mount/raptor_budgie_pink}, {p: 0.1, item: item/dragon/egg/toyblock}]}
   lockbox_adventure_dragonkami:  # Kami of Scorched Skies, Kami of Sheltered Shores
-    {src: client, rows: [{p: 1, item: item/mount/pwny_reddragon}, {p: 1, item: item/mount/pwny_greendragon}]}
+    {src: client, rows: [{p: 1, item: item/mount/pwny_reddragon}, {p: 1, item: item/mount/pwny_greendragon}, {p: 0.1, item: item/dragon/egg/toyblock}]}
   lockbox_adventure_earthdragon:  # Paunchy Dragon Pup, Prodigal Peridoter
-    {src: client, rows: [{p: 1, item: item/mount/ball_dragonchub}, {p: 1, item: item/mount/raptor_dragon_greenlong}]}
+    {src: client, rows: [{p: 1, item: item/mount/ball_dragonchub}, {p: 1, item: item/mount/raptor_dragon_greenlong}, {p: 0.1, item: item/dragon/egg/toyblock}]}
   lockbox_adventure_eggster:  # Chocolate Chicanery, Eggster Bouncer
-    {src: client, rows: [{p: 1, item: item/mount/ball_eggster_choc}, {p: 1, item: item/mount/ball_eggster_ribbon}]}
-  lockbox_adventure_iguana: {src: client, rows: [{p: 1, item: item/mount/iguana}, {p: 1, item: item/mount/iguana_gila}]}
+    {src: client, rows: [{p: 1, item: item/mount/ball_eggster_choc}, {p: 1, item: item/mount/ball_eggster_ribbon}, {p: 0.1, item: item/dragon/egg/toyblock}]}
+  lockbox_adventure_iguana: {src: client, rows: [{p: 1, item: item/mount/iguana}, {p: 1, item: item/mount/iguana_gila}, {p: 0.1, item: item/dragon/egg/toyblock}]}
   lockbox_adventure_manta:
-    {src: client, rows: [{p: 1, item: item/mount/carpet_rayblue}, {p: 1, item: item/mount/carpet_raygreen}]}
+    {src: client, rows: [{p: 1, item: item/mount/carpet_rayblue}, {p: 1, item: item/mount/carpet_raygreen}, {p: 0.1, item: item/dragon/egg/toyblock}]}
   lockbox_adventure_panda:
-    {src: client, rows: [{p: 1, item: item/mount/cat_pandared}, {p: 1, item: item/mount/cat_pandafae}]}
+    {src: client, rows: [{p: 1, item: item/mount/cat_pandared}, {p: 1, item: item/mount/cat_pandafae}, {p: 0.1, item: item/dragon/egg/toyblock}]}
   lockbox_adventure_phoenix:  # Truefire Phoenix, Balefire Phoenix
-    {src: client, rows: [{p: 1, item: item/mount/raptor_phoenixfire}, {p: 1, item: item/mount/raptor_phoenixbale}]}
+    {src: client, rows: [{p: 1, item: item/mount/raptor_phoenixfire}, {p: 1, item: item/mount/raptor_phoenixbale}, {p: 0.1, item: item/dragon/egg/toyblock}]}
   lockbox_adventure_spider:  # Fae Wildweaver, Orbed Weaver
-    {src: client, rows: [{p: 1, item: item/mount/spider_fae}, {p: 1, item: item/mount/ball_faespider}]}
+    {src: client, rows: [{p: 1, item: item/mount/spider_fae}, {p: 1, item: item/mount/ball_faespider}, {p: 0.1, item: item/dragon/egg/toyblock}]}
   lockbox_adventure_spires_01:  # "Frolicking" Fox Spirit (Frolicksome, inferred), Crimson-Crested Crane
     src: client
-    rows: [{p: 1, item: item/mount/foxspirit_basic, src: inferred}, {p: 1, item: item/mount/raptor_cranewhite}]
+    rows: [{p: 1, item: item/mount/foxspirit_basic, src: inferred}, {p: 1, item: item/mount/raptor_cranewhite}, {p: 0.1, item: item/dragon/egg/toyblock}]
   lockbox_adventure_sushi:
     src: client
-    rows: [{p: 1, item: item/mount/caterpillar_sushishrimp}, {p: 1, item: item/mount/caterpillar_sushidragon}]
+    rows: [{p: 1, item: item/mount/caterpillar_sushishrimp}, {p: 1, item: item/mount/caterpillar_sushidragon}, {p: 0.1, item: item/dragon/egg/toyblock}]
   # Shadow's Eve Adventurer Chest (adventure/shadowseve_2015): Pumpkins, Flux, Glim, Eyes / a Tentacle, 20 Eyes, 100
   # Pumpkins, 2 Style Surprises / four mounts.
   lockbox_adventure_shadowseve_common:
@@ -1547,6 +1589,7 @@ tables:
   lockbox_gardening_compost_01_rare:
     src: wiki
     rows:
+      - {p: 0.5, item: item/unlocker/style_gardening}   # wiki: "a rare drop from Compost Heaps"
       - {p: 1, item: item/crafting/gardening/concentrated_compost, n: [20, 20]}
       - {p: 1, table: gardening_compost_01_recipes}
       - {p: 1, item: item/plantseed/tome_gardening_golden_watering_can, n: [1, 1]}
@@ -1575,6 +1618,7 @@ tables:
   lockbox_gardening_compost_02_rare:
     src: wiki
     rows:
+      - {p: 0.5, item: item/unlocker/style_gardening}   # wiki: "a rare drop from Compost Heaps"
       - {p: 1, item: item/crafting/gardening/concentrated_compost, n: [25, 25]}
       - {p: 1, item: item/crafting/gardening/moonlight_temper, n: [5, 5]}
       - {p: 1, table: gardening_compost_02_rare_recipes}
@@ -1620,9 +1664,13 @@ tables:
       - {p: 1, item: item/plantseed/tome_gardening_gemdustopal}
   # Locked Adventurine Strongbox (adventure/ugc_adventure_box, _notrade): its one rule a Key of tiers 1 to 2, so
   # the split's 13 to 1.
-  lockbox_ugc_adventurine_uncommon:
+  lockbox_ugc_adventurine_uncommon:   # The four piñata goats are "Seasonal" on Trovesaurus
     src: wiki
     rows:
+      - {p: 1, item: item/pet/goat_pinata_winter}
+      - {p: 1, item: item/pet/goat_pinata_spring}
+      - {p: 1, item: item/pet/goat_pinata_summer}
+      - {p: 1, item: item/pet/goat_pinata_autumn}
       - {p: 1, item: item/mount/pwny_reddragon}
       - {p: 1, item: item/mount/pwny_greendragon}
       - {p: 1, item: item/mount/foxspirit_basic}
@@ -2161,7 +2209,7 @@ tables:
       - {p: 0.1, item: item/food/delve/tier_03, n: [9999, 9999]}
   # Trove of Wonders (item/lootbox/wonder, the wonder ships' merchant's; its tags and rules, Normal
   # Unlock over every tier and Karma Unlock the rare). Each row's p is how often it came up in 20
-  # official opens. None of them was rare, so the rare tier draws the uncommon's rows.
+  # official opens. None of them was rare; the rare tier is Trovesaurus's.
   lockbox_wonder_common:
     src: capture
     rows:
@@ -2177,7 +2225,19 @@ tables:
     rows:
       - {p: 3, item: item/wondershard, n: [50, 50]}
       - {p: 2, item: item/lootbox/wonder, n: [5, 5]}
-  lockbox_wonder_rare: {src: chosen, rows: [{p: 1, table: lockbox_wonder_uncommon}]}
+  lockbox_wonder_rare:   # Trovesaurus
+    src: wiki
+    rows:
+      - {p: 1, item: item/wings/rainbow}
+      - {p: 1, item: item/mount/tortoise_brown}
+      - {p: 1, item: item/mount/tortoise_cannon}
+      - {p: 1, item: item/mount/rocket}
+      - {p: 1, item: item/mount/raptor_birdfae}
+      - {p: 1, item: item/mount/raptor_birdfire}
+      - {p: 1, item: item/mount/raptor_birdice}
+      - {p: 1, item: item/mount/raptor_birdgold}
+      - {p: 1, item: item/mount/dragon_bomber}
+      - {p: 1, item: item/mount/dragon_music}
   # The Shadow, Mastery and Celebratory Pinatas' commons (wiki items and counts; the Mastery's others' a tenth).
   pinata_shadow_common:   # Flux, Glim, Shapestone, Formicite, Infinium (wiki), even
     src: wiki
@@ -2204,3 +2264,951 @@ tables:
     rows:
       - {p: 1, item: item/currency/event_pinata, n: [1, 3]}   # Pinata Coin
       - {p: 1, item: item/consumable/pinataball, n: [1, 1]}   # Confetti Ball
+  # The boxes no table held, filled from the wikis (Trovesaurus' item pages, trove.fandom.com's box pages; 2016 to
+  # 2025) or, `inferred`, from their own texts. A tier's items weigh alike, since the pages give no weights.
+  # Skittering Heart Box
+  lockbox_adventure_vday_2016:
+    src: wiki
+    rows:
+      - {p: 0.1, item: item/dragon/egg/toyblock}
+    each: [item/mount/spider_lovebug]
+  # Costume Mystery Box
+  lockbox_randomcostume_uncommon:
+    src: wiki
+    each: [item/skin/ninja_heart, item/skin/fae_trickster_ice, item/skin/fae_trickster_bee,
+      item/skin/fae_trickster_f43, item/skin/gunslinger_firefighter, item/skin/gunslinger_ranger,
+      item/skin/gunslinger_hotdog, item/skin/gunslinger_uber, item/skin/gunslinger_heart, item/skin/knight_dragon,
+      item/skin/knight_trovian_guard, item/skin/knight_blood, item/skin/knight_bone, item/skin/knight_elysian,
+      item/skin/ninja_lightred, item/skin/ninja_sneak, item/skin/fae_trickster_dark, item/skin/ninja_lunar,
+      item/skin/barbarian_icecream, item/skin/barbarian_licorice, item/skin/barbarian_infineon,
+      item/skin/barbarian_skull, item/skin/icesage_black, item/skin/icesage_pink, item/skin/icesage_disciple,
+      item/skin/icesage_time, item/skin/shadowhunter_stone, item/skin/shadowhunter_bone, item/skin/shadowhunter_sharp,
+      item/skin/pirate_commander, item/skin/pirate_ghost, item/skin/pirate_scientist,
+      item/skin/chloromancer_christmas, item/skin/chloromancer_dubomancer, item/skin/spirittank_cygnus,
+      item/skin/spirittank_icecream, item/skin/adventurer_magician, item/skin/adventurer_comichero,
+      item/skin/faetrickster_owl, item/skin/dracolyte_mecha, item/skin/icesage_sakura, item/skin/pirate_scavenger,
+      item/skin/tombraiser_pharaoh, item/skin/lunarlancer_monkeyking, item/skin/lunarlancer_dark,
+      item/skin/lunarlancer_bronze, item/skin/shadowhunter_shadowshroud, item/skin/chloromancer_redshroom,
+      item/skin/ninja_reboot, item/skin/ninja_neonstroke, item/skin/icesage_molten,
+      item/skin/fae_trickster_guardianangel, item/skin/dracolyte_dreamolyte, item/skin/barbarian_jellybear_both,
+      item/skin/tombraiser_acid, item/skin/tombraiser_soulkeeper, item/skin/adventurer_darkranger,
+      item/skin/adventurer_winterranger, item/skin/dracolyte_ash, item/skin/dracolyte_shadow,
+      item/skin/dracolyte_balefire, item/skin/dracolyte_turtleborn]
+  # Lunar Costume Mystery Box
+  lockbox_randomcostume_lunar_rare:
+    src: wiki
+    each: [item/skin/adventurer_moonsilver, item/skin/barbarian_moonsilver, item/skin/dracolyte_moonsilver,
+      item/skin/fae_trickster_moonsilver, item/skin/gunslinger_moonsilver, item/skin/icesage_moonsilver,
+      item/skin/knight_moonsilver, item/skin/lunarlancer_moonsilver, item/skin/ninja_moonsilver,
+      item/skin/pirate_moonsilver, item/skin/shadowhunter_moonsilver, item/skin/tombraiser_moonsilver]
+  # Ancient Dragon Cache
+  lockbox_dragon_beard_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/flux, n: [200, 600]}
+    each: [item/dragon/soul_beard]
+  lockbox_dragon_uncommon: {src: wiki, rows: [{p: 1, item: item/crafting/dragoncoin, n: [1, 1]}]}
+  lockbox_dragon_beard_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/dragon/soul_beard, n: [10, 10]}
+      - {p: 1, item: item/crafting/dragoncoin, n: [5, 5]}
+  # Bone Dragon Cache
+  lockbox_dragon_bone_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/flux, n: [200, 600]}
+    each: [item/dragon/soul_bone]
+  lockbox_dragon_bone_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/dragon/soul_bone, n: [10, 10]}
+      - {p: 1, item: item/crafting/dragoncoin, n: [5, 5]}
+  # Moonwing Dragon Cache
+  lockbox_dragon_lunar_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/flux, n: [200, 600]}
+    each: [item/dragon/soul_lunar]
+  lockbox_dragon_lunar_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/dragon/soul_lunar, n: [10, 10]}
+      - {p: 1, item: item/crafting/dragoncoin, n: [5, 5]}
+  # Neon Dragon Cache
+  lockbox_dragon_common_v2:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/flux, n: [250, 1000]}
+      - {p: 1, item: item/crafting/eye, n: [15, 50]}
+  lockbox_dragon_neon_uncommon: {src: wiki, each: [item/dragon/soul_neon]}
+  lockbox_dragon_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/dragoncoin, n: [1, 3]}
+      - {p: 1, item: item/crafting/forge_shadow_05, n: [1, 1]}
+  # Azulian Dragon Cache
+  lockbox_dragon_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/flux, n: [250, 1000]}
+      - {p: 1, item: item/crafting/eye, n: [15, 50]}
+  lockbox_dragon_oldblue_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/dragoncoin, n: [1, 1]}
+    each: [item/dragon/essence_oldblue]
+  lockbox_dragon_oldblue_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/forge_shadow_05, n: [1, 1]}
+    each: [item/dragon/soul_oldblue]
+  # Starlight Dragon Cache
+  lockbox_dragon_starlight_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/flux, n: [200, 600]}
+    each: [item/dragon/soul_starlight]
+  lockbox_dragon_starlight_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/dragon/soul_starlight, n: [10, 10]}
+      - {p: 1, item: item/crafting/dragoncoin, n: [5, 5]}
+  # Winter Dragon Cache
+  lockbox_dragon_winter_2015_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/flux, n: [200, 600]}
+    each: [item/dragon/soul_winter_2015]
+  lockbox_dragon_winter_2015_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/dragon/soul_winter_2015, n: [10, 10]}
+      - {p: 1, item: item/crafting/dragoncoin, n: [5, 5]}
+  # Q'rsed Q'rate
+  lockbox_event_october2022_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/dragoncoin, n: [1, 1]}
+      - {p: 1, item: item/crafting/boundbrilliance, n: [1, 1]}
+      - {p: 1, item: item/currency/prestige/basic, n: [1, 1]}
+    each: [item/lootbox/chaoschest_notrade, item/lootbox/gems/empowered, item/lootbox/gems/booster,
+      placeable/block/event/house_banner_quberus]
+  lockbox_event_october2022_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/boundbrilliance, n: [1, 1]}
+      - {p: 1, item: item/crafting/bindingdarkness, n: [1, 1]}
+      - {p: 1, item: item/crafting/metamatter, n: [1, 1]}
+      - {p: 1, item: item/crafting/sentience_shard, n: [1, 1]}
+      - {p: 1, item: item/crafting/dragondiamond, n: [1, 1]}
+    each: [item/unlocker/events/oct2022_beartrapbomb_wolf, item/unlocker/events/oct2022_beetlebomb_wolf]
+  lockbox_event_october2022_rare:
+    src: wiki
+    each: [item/mount/llama_mummy, item/mount/lasertiger_wolf, item/pet/llama_demon]
+  # Headless Cache
+  lockbox_event_october2023_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/boundbrilliance, n: [1, 1]}
+      - {p: 1, item: item/currency/prestige/basic, n: [1, 1]}
+      - {p: 1, item: item/lootbox/gems/booster, n: [3, 3]}
+      - {p: 1, item: item/lootbox/chaoschest_notrade, n: [5, 5]}
+      - {p: 1, item: item/crafting/dragoncoin, n: [5, 5]}
+    each: [item/lootbox/gems/empowered, item/unlocker/recipe_shadowseve]
+  lockbox_event_october2023_uncommon:
+    src: wiki
+    each: [item/equipment/equipment_helm_october2023_pumpkin_yellow,
+      item/equipment/equipment_helm_october2023_pumpkin_purple, item/equipment/equipment_helm_october2023_pumpkin_grey]
+  lockbox_event_october2023_rare:
+    src: wiki
+    each: [item/pet/floateye_horsehead, item/unlocker/events/oct2023_beartrapbomb_pumpkin,
+      placeable/crafting/events/oct2023_buff]
+  # Cowasaurs and Dinoboys Crate
+  lockbox_event_september2022_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/currency/prestige/basic, n: [1, 1]}
+      - {p: 1, item: item/crafting/boundbrilliance, n: [1, 1]}
+      - {p: 1, item: item/lootbox/gems/booster, n: [3, 3]}
+      - {p: 1, item: item/crafting/dragoncoin, n: [5, 5]}
+      - {p: 1, item: item/lootbox/chaoschest_notrade, n: [5, 5]}
+    each: [item/lootbox/gems/empowered, item/unlocker/events/sep2022_dino_dummy,
+      item/unlocker/events/sep2022_cowboy_dummy]
+  lockbox_event_september2022_uncommon:
+    src: wiki
+    each: [item/equipment/equipment_helm_western_cacti, item/equipment/equipment_helm_western_horse,
+      item/equipment/equipment_helm_dino_orange, item/equipment/equipment_helm_dino_blue,
+      placeable/block/event/house_banner_cowboy, placeable/block/event/house_banner_dino]
+  lockbox_event_september2022_rare:
+    src: wiki
+    each: [item/pet/qubesly_dino, item/pet/turtle_anklyosaurus, item/pet/punchbotbaby_dino, item/mount/rocket_western,
+      item/mount/butterfly_western]
+  # Refurbished Crystallogy Crate
+  lockbox_geodevug_convert_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/sunsap, n: [2, 2]}
+      - {p: 1, item: item/crafting/cavekelp_green, n: [2, 2]}
+      - {p: 1, item: item/crafting/dreamdew, n: [2, 2]}
+      - {p: 1, item: item/crafting/blazine, n: [2, 2]}
+      - {p: 1, item: item/crafting/moonstone, n: [2, 2]}
+      - {p: 1, item: item/crafting/geminite, n: [2, 2]}
+      - {p: 1, item: item/crafting/daydrop, n: [6, 6]}
+      - {p: 1, item: item/crafting/gleamstone, n: [6, 6]}
+  lockbox_geodevug_convert_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/sunsap, n: [10, 10]}
+      - {p: 1, item: item/crafting/cavekelp_green, n: [10, 10]}
+      - {p: 1, item: item/crafting/dreamdew, n: [10, 10]}
+      - {p: 1, item: item/crafting/blazine, n: [10, 10]}
+      - {p: 1, item: item/crafting/moonstone, n: [10, 10]}
+      - {p: 1, item: item/crafting/geminite, n: [10, 10]}
+  # Verdant Veins Crate
+  lockbox_geodeqol_green_01_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/moonlitmoss, n: [6, 6]}
+      - {p: 1, item: item/crafting/cogwine, n: [6, 6]}
+      - {p: 1, item: item/crafting/cavekelp_green, n: [7, 7]}
+      - {p: 1, item: item/crafting/geminite, n: [7, 7]}
+      - {p: 1, item: item/crafting/daydrop, n: [9, 9]}
+      - {p: 1, item: item/crafting/gleamstone, n: [9, 9]}
+  lockbox_geodeqol_green_01_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/builderite, n: [9, 9]}
+      - {p: 1, item: item/crafting/chronozine, n: [12, 12]}
+  lockbox_geodeqol_green_01_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/lootbox/geode/geodeqol_green_02, n: [5, 5]}
+      - {p: 1, item: item/lootbox/geode/geodeqol_green_01, n: [10, 10]}
+  # Verdant Veins Vault
+  lockbox_geodeqol_green_02_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/ancientgears, n: [6, 6]}
+      - {p: 1, item: item/crafting/buildersblossom, n: [7, 7]}
+      - {p: 1, item: item/crafting/wallflowers, n: [7, 7]}
+      - {p: 1, item: item/crafting/builderite, n: [9, 9]}
+      - {p: 1, item: item/crafting/chronozine, n: [9, 9]}
+  lockbox_geodeqol_green_02_uncommon: {src: wiki, rows: [{p: 1, item: item/crafting/mightstone, n: [9, 11]}]}
+  lockbox_geodeqol_green_02_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/lootbox/geode/geodeqol_green_02, n: [5, 10]}
+      - {p: 1, item: item/crafting/mightstone, n: [15, 15]}
+  # Refurbished Crystallogy Vault
+  lockbox_geodeqol_mix_01_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/lunarium, n: [7, 7]}
+      - {p: 1, item: item/crafting/mightstone, n: [7, 7]}
+      - {p: 1, item: item/crafting/everlight, n: [7, 7]}
+      - {p: 1, item: item/crafting/queentrumpets, n: [9, 9]}
+      - {p: 1, item: item/crafting/buildersblossom, n: [9, 9]}
+      - {p: 1, item: item/crafting/fireheartflower, n: [9, 9]}
+      - {p: 1, item: item/crafting/ancientgears, n: [9, 9]}
+      - {p: 1, item: item/crafting/wallflowers, n: [10, 10]}
+      - {p: 1, item: item/crafting/quirkstone, n: [12, 12]}
+      - {p: 1, item: item/crafting/chronozine, n: [12, 12]}
+      - {p: 1, item: item/crafting/sparkzite, n: [12, 12]}
+      - {p: 1, item: item/crafting/builderite, n: [13, 13]}
+  lockbox_geodeqol_mix_01_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/lunarium, n: [12, 12]}
+      - {p: 1, item: item/crafting/mightstone, n: [12, 12]}
+      - {p: 1, item: item/crafting/everlight, n: [12, 12]}
+      - {p: 1, item: item/crafting/ancientgears, n: [13, 13]}
+      - {p: 1, item: item/crafting/queentrumpets, n: [15, 15]}
+      - {p: 1, item: item/crafting/buildersblossom, n: [15, 15]}
+      - {p: 1, item: item/crafting/fireheartflower, n: [15, 15]}
+      - {p: 1, item: item/crafting/wallflowers, n: [16, 16]}
+  lockbox_geodeqol_mix_01_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/lootbox/geode/geodeqol_mix_01, n: [10, 10]}
+      - {p: 1, item: item/crafting/ancientgears, n: [13, 13]}
+      - {p: 1, item: item/crafting/mightstone, n: [15, 15]}
+      - {p: 1, item: item/crafting/lunarium, n: [15, 15]}
+      - {p: 1, item: item/crafting/everlight, n: [15, 15]}
+  # Sunken Sunvault Crate
+  lockbox_geodeqol_orange_01_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/moonlitmoss, n: [6, 6]}
+      - {p: 1, item: item/crafting/cavebirds_red, n: [6, 6]}
+      - {p: 1, item: item/crafting/sunsap, n: [7, 7]}
+      - {p: 1, item: item/crafting/blazine, n: [7, 7]}
+      - {p: 1, item: item/crafting/daydrop, n: [9, 9]}
+      - {p: 1, item: item/crafting/gleamstone, n: [9, 9]}
+  lockbox_geodeqol_orange_01_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/builderite, n: [9, 9]}
+      - {p: 1, item: item/crafting/sparkzite, n: [12, 12]}
+  lockbox_geodeqol_orange_01_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/lootbox/geode/geodeqol_orange_02, n: [5, 5]}
+      - {p: 1, item: item/lootbox/geode/geodeqol_orange_01, n: [10, 10]}
+  # Sunken Sunvault Vault
+  lockbox_geodeqol_orange_02_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/ancientgears, n: [6, 6]}
+      - {p: 1, item: item/crafting/fireheartflower, n: [7, 7]}
+      - {p: 1, item: item/crafting/wallflowers, n: [7, 7]}
+      - {p: 1, item: item/crafting/builderite, n: [9, 9]}
+      - {p: 1, item: item/crafting/sparkzite, n: [9, 9]}
+  lockbox_geodeqol_orange_02_uncommon: {src: wiki, rows: [{p: 1, item: item/crafting/everlight, n: [9, 11]}]}
+  lockbox_geodeqol_orange_02_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/lootbox/geode/geodeqol_orange_02, n: [5, 10]}
+      - {p: 1, item: item/crafting/everlight, n: [15, 15]}
+  # Moonglow Grotto Crate
+  lockbox_geodeqol_purple_01_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/moonlitmoss, n: [6, 6]}
+      - {p: 1, item: item/crafting/acrobatbark, n: [6, 6]}
+      - {p: 1, item: item/crafting/dreamdew, n: [7, 7]}
+      - {p: 1, item: item/crafting/moonstone, n: [7, 7]}
+      - {p: 1, item: item/crafting/daydrop, n: [9, 9]}
+      - {p: 1, item: item/crafting/gleamstone, n: [9, 9]}
+  lockbox_geodeqol_purple_01_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/builderite, n: [9, 9]}
+      - {p: 1, item: item/crafting/quirkstone, n: [12, 12]}
+  lockbox_geodeqol_purple_01_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/lootbox/geode/geodeqol_purple_02, n: [5, 5]}
+      - {p: 1, item: item/lootbox/geode/geodeqol_purple_01, n: [10, 10]}
+  # Moonglow Grotto Vault
+  lockbox_geodeqol_purple_02_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/ancientgears, n: [6, 6]}
+      - {p: 1, item: item/crafting/queentrumpets, n: [7, 7]}
+      - {p: 1, item: item/crafting/wallflowers, n: [7, 7]}
+      - {p: 1, item: item/crafting/builderite, n: [9, 9]}
+      - {p: 1, item: item/crafting/quirkstone, n: [9, 9]}
+  lockbox_geodeqol_purple_02_uncommon: {src: wiki, rows: [{p: 1, item: item/crafting/lunarium, n: [9, 11]}]}
+  lockbox_geodeqol_purple_02_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/lootbox/geode/geodeqol_purple_02, n: [5, 10]}
+      - {p: 1, item: item/crafting/lunarium, n: [15, 15]}
+  # Greater Geodian Topside Cache
+  lockbox_geodevug_greater_uncommon_jp:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/pearl, n: [1, 1]}
+      - {p: 1, item: item/gem/booster/augment1, n: [1, 1]}
+      - {p: 1, item: item/gem/booster/augment2, n: [1, 1]}
+      - {p: 1, item: item/gem/booster/augment3, n: [1, 1]}
+      - {p: 1, item: item/gem/booster/chaosspark, n: [1, 1]}
+      - {p: 1, item: item/crafting/crystalline_core, n: [15, 15]}
+  # Basic Pail o' Plasma
+  lockbox_club_plasmafish_uncommon: {src: wiki, each: [item/fish/plasma/plasma_common_01]}
+  lockbox_club_plasmafish_rare: {src: wiki, each: [item/fish/plasma/plasma_common_02]}
+  lockbox_club_plasmafish_epic: {src: wiki, each: [item/fish/plasma/plasma_common_03]}
+  # Special Pail o' Plasma
+  lockbox_club_plasmafish_legendary: {src: wiki, each: [item/fish/plasma/plasma_common_04]}
+  # Superior Pail o' Plasma
+  lockbox_club_plasmafish_relic: {src: wiki, each: [item/fish/plasma/plasma_common_05]}
+  # Shadow's Eve Daily Loot Chest
+  lockbox_dailychest_shadowseve_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/gem/booster/booster2, n: [1, 3]}
+      - {p: 1, item: item/gem/booster/booster1, n: [5, 10]}
+    each: [item/lootbox/gems/dust_blue, item/lootbox/gems/dust_red, item/lootbox/gems/dust_yellow,
+      item/unlocker/style_omni, item/unlocker/recipe_omni]
+  lockbox_dailychest_shadowseve_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/gem/booster/booster4, n: [3, 5]}
+      - {p: 1, item: item/crafting/dragoncoin, n: [10, 10]}
+    each: [item/consumable/xp_level_10, item/mount/centaur_phantataur_notrade]
+  lockbox_dailychest_shadowseve_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/gem/booster/booster5, n: [1, 1]}
+    each: [item/unlocker/mount_omni, item/unlocker/patron_3_notrade, item/crafting/decon_megaflux,
+      item/crafting/decon_megapinata, item/crafting/decon_megadragoncoin, item/crafting/decon_megachaoschest]
+  # Golden Ticket Chest
+  lockbox_goldenticket_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/gem/booster/booster2, n: [1, 1]}
+      - {p: 1, item: item/gem/booster/booster1, n: [5, 5]}
+    each: [item/lootbox/gems/dust_blue, item/lootbox/gems/dust_red, item/lootbox/gems/dust_yellow,
+      item/random_style_notrade, item/unlocker/recipe_omni]
+  lockbox_goldenticket_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/gem/booster/booster4, n: [1, 1]}
+      - {p: 1, item: item/crafting/dragoncoin, n: [5, 5]}
+      - {p: 1, item: item/dragon/soul_beard_notrade, n: [5, 5]}
+      - {p: 1, item: item/dragon/soul_bone_notrade, n: [5, 5]}
+      - {p: 1, item: item/dragon/soul_starlight_notrade, n: [5, 5]}
+      - {p: 1, item: item/dragon/soul_lunar_notrade, n: [5, 5]}
+      - {p: 1, item: item/dragon/soul_oldblue_notrade, n: [5, 5]}
+      - {p: 1, item: item/dragon/soul_winter_2015_notrade, n: [5, 5]}
+    each: [item/consumable/xp_level_10]
+  lockbox_goldenticket_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/stellarsoul, n: [5, 5]}
+    each: [item/gem/small/red_t10, item/gem/small/blue_t10, item/gem/small/yellow_t10,
+      item/unlocker/manymounts_notrade, item/unlocker/dragonforce_notrade]
+  lockbox_goldenticket_2017_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/gem/booster/booster2, n: [1, 1]}
+      - {p: 1, item: item/lootbox/chaoschest_notrade, n: [3, 3]}
+      - {p: 1, item: item/gem/booster/booster1, n: [5, 5]}
+    each: [item/lootbox/gems/dust_blue, item/lootbox/gems/dust_red, item/lootbox/gems/dust_yellow,
+      item/random_style_notrade, item/unlocker/recipe_omni]
+  lockbox_goldenticket_2017_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/chaoscore, n: [1, 3]}
+      - {p: 1, item: item/crafting/dragoncoin, n: [5, 10]}
+    each: [item/consumable/xp_double]
+  lockbox_goldenticket_2017_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/stellarsoul, n: [5, 5]}
+    each: [item/gem/small/red_t10, item/gem/small/blue_t10, item/gem/small/yellow_t10,
+      item/unlocker/manymounts_2017_notrade, item/unlocker/dragonforce_2017_notrade, item/mount/pinata_trove_flyshoot]
+  # Golden Ticket Chest 2018
+  lockbox_goldenticket_2018_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/gem/booster/booster2, n: [1, 1]}
+      - {p: 1, item: item/gem/booster/booster1, n: [5, 5]}
+    each: [item/lootbox/gems/dust_blue, item/lootbox/gems/dust_red, item/lootbox/gems/dust_yellow,
+      item/random_style_notrade, item/unlocker/recipe_omni, item/dragon/egg/bird_notrade_fragment]
+  lockbox_goldenticket_2018_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/dragoncoin, n: [5, 10]}
+      - {p: 1, item: item/dragon/egg/bird_notrade_fragment, n: [5, 5]}
+  lockbox_goldenticket_2018_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/talisman_panda, n: [1, 1]}
+      - {p: 1, item: item/egg/silver, n: [1, 1]}
+      - {p: 1, item: item/egg/gold, n: [1, 1]}
+      - {p: 1, item: item/dragon/egg/bird_notrade_fragment, n: [10, 10]}
+    each: [item/mount/pinata_trove_flyshoot]
+  # Golden Ticket Chest 2019
+  lockbox_goldenticket_2019_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/gem/booster/booster2, n: [1, 1]}
+    each: [item/lootbox/gems/dust_blue, item/lootbox/gems/dust_red, item/lootbox/gems/dust_yellow,
+      item/lootbox/gems/dust_opal, item/random_style_notrade, item/unlocker/recipe_omni,
+      item/dragon/egg/bird_notrade_fragment]
+  lockbox_goldenticket_2019_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/dragoncoin, n: [5, 10]}
+      - {p: 1, item: item/dragon/egg/bird_notrade_fragment, n: [5, 5]}
+    each: [item/consumable/xp_double]
+  lockbox_goldenticket_2019_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/talisman_panda, n: [1, 1]}
+      - {p: 1, item: item/egg/gold, n: [1, 1]}
+      - {p: 1, item: item/dragon/egg/bird_notrade_fragment, n: [10, 10]}
+      - {p: 1, item: item/unlocker/mount_omni, n: [10, 10]}
+    each: [item/mount/pinata_trove_flyshoot]
+  # Golden Ticket Chest 2020
+  lockbox_goldenticket_2020_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/gem/booster/booster2, n: [1, 1]}
+    each: [item/lootbox/gems/dust_blue, item/lootbox/gems/dust_red, item/lootbox/gems/dust_yellow,
+      item/lootbox/gems/dust_opal, item/random_style_notrade, item/unlocker/recipe_omni]
+  lockbox_goldenticket_2020_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/dragoncoin, n: [1, 1]}
+      - {p: 1, item: item/crafting/boundbrilliance, n: [1, 1]}
+    each: [item/consumable/xp_double]
+  lockbox_goldenticket_2020_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/bindingdarkness, n: [1, 1]}
+      - {p: 1, item: item/crafting/talisman_rat, n: [1, 1]}
+      - {p: 1, item: item/egg/gold, n: [1, 1]}
+    each: [item/unlocker/mount_omni, item/mount/pinata_trove_flyshoot]
+  # Cave Hybrid's Trove
+  lockbox_heckbugs2023_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/egg/family/heckbug_cave_c, n: [1, 1]}
+      - {p: 1, item: item/crafting/crystal, n: [2, 4]}
+  lockbox_heckbugs2023_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/egg/family/heckbug, n: [1, 1]}
+      - {p: 1, item: item/crafting/crystal, n: [8, 8]}
+    each: [placeable/deco/events/2023/deco_heckbug_top, placeable/deco/events/2023/deco_heckbug_mid,
+      placeable/deco/events/2023/deco_heckbug_bot]
+  lockbox_heckbugs2023_rare: {src: wiki, each: [item/pet/boot_hellbug]}
+  # Snowfest 2021 Treasure Box
+  lockbox_snowfest2019_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/boundbrilliance, n: [1, 1]}
+      - {p: 1, item: item/crafting/dragoncoin, n: [1, 1]}
+      - {p: 1, item: item/crafting/crystalline_core, n: [1, 1]}
+  lockbox_snowfest2019_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/dragondiamond, n: [1, 1]}
+      - {p: 1, item: item/crafting/metamatter, n: [1, 1]}
+  lockbox_snowfest2021_rare:
+    src: wiki
+    each: [item/skin/chloromancer_snowmancer, item/magrider/board_iceberg, item/mount/rocket_troveexpress]
+  # Snowfest 2022 Treasure Box
+  lockbox_snowfest2022_rare:
+    src: wiki
+    each: [item/skin/spirittank_xmasdandee, item/mount/rhino_buffalo, item/boat/board_surf_palmtree,
+      item/fishing/pole_upsidedown, item/unlocker/events/dec2022_collectables]
+  # Turkey Stuffin' Box
+  lockbox_thanksgiving2016_uncommon: {src: wiki, each: [item/unlocker/recipe_thanksgiving]}
+  lockbox_thanksgiving2016_rare:
+    src: wiki
+    each: [item/mount/raptor_turkey, item/wings/thanksgiving2015, item/mount/ball_thanksgiving_turkey,
+      item/magrider/thanksgiving_turkey]
+  # Cat Soultrap
+  petbox_cat01_common:
+    src: wiki
+    each: [item/pet/cat_snowlynx, item/pet/cat_bobcat, item/pet/cat_tiger, item/pet/cat_orangetabby, item/pet/cat_bnw]
+  petbox_cat01_uncommon: {src: wiki, each: [item/pet/cat_pirate, item/pet/cat_skeleton]}
+  petbox_cat01_rare: {src: wiki, each: [item/pet/cat_shadow]}
+  # Butterfly Soultrap
+  petbox_butterfly01_common: {src: wiki, each: [item/pet/butterfly_mothwhite, item/pet/butterfly_mothbrown, item/pet/butterfly_blue, item/pet/butterfly_pinkdark, item/pet/butterfly_monarch]}
+  petbox_butterfly01_uncommon: {src: wiki, each: [item/pet/butterfly_clover, item/pet/butterfly_solsat]}
+  petbox_butterfly01_rare: {src: wiki, each: [item/pet/butterfly_firered]}
+  # Buddy Bot Soultrap
+  petbox_punchbot01_common:
+    src: wiki
+    each: [item/pet/punchbot_copphone, item/pet/punchbot_snapshot, item/pet/punchbot_cookieoven,
+      item/pet/punchbot_toaster, item/pet/punchbot_cucklock]
+  petbox_punchbot01_uncommon: {src: wiki, each: [item/pet/punchbot_recipeowl, item/pet/punchbot_poundcake]}
+  petbox_punchbot01_rare: {src: wiki, each: [item/pet/punchbot_shieldbot]}
+  # Raptor Soultrap
+  petbox_raptor01_common:
+    src: wiki
+    each: [item/pet/raptor_purple, item/pet/raptor_red, item/pet/raptor_blue, item/pet/raptor_sunmote,
+      item/pet/raptor_smoky]
+  petbox_raptor01_uncommon: {src: wiki, each: [item/pet/raptor_tiger, item/pet/raptor_fae]}
+  petbox_raptor01_rare: {src: wiki, each: [item/pet/raptor_zerker]}
+  # Boom Box: Season Two
+  bomber_royale_season_02_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/crystal, n: [100, 800]}
+      - {p: 1, item: item/crafting/flux, n: [2000, 7500]}
+  bomber_royale_season_02_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/lootbox/dragon/generic_lesser2, n: [5, 5]}
+      - {p: 1, item: item/lootbox/neon_lesser, n: [5, 5]}
+      - {p: 1, item: item/lootbox/geode/crystal_lesser, n: [10, 10]}
+  bomber_royale_season_02_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/consumable/xp_double, n: [2, 5]}
+      - {p: 1, item: item/consumable/crystal_50, n: [2, 5]}
+      - {p: 1, item: item/currency/coin_radiant, n: [4, 12]}
+      - {p: 1, item: item/lootbox/wonder, n: [5, 10]}
+      - {p: 1, item: item/consumable/adventurine_50, n: [5, 10]}
+      - {p: 1, item: item/crafting/chaoscore, n: [6, 20]}
+    each: [item/aura/aura_stellar_stormy_01, item/aura/aura_stellar_crybaby_01, item/aura/aura_stellar_confetti_01,
+      item/aura/aura_stellar_shadow_01, item/mount/dragon_twoheads_battle]
+  # Boom Box: Season One
+  bomber_royale_season_1_common:
+    src: wiki
+    rows:
+      - {p: 1, item: item/crafting/crystal, n: [100, 800]}
+      - {p: 1, item: item/crafting/flux, n: [2000, 7500]}
+  bomber_royale_season_1_uncommon:
+    src: wiki
+    rows:
+      - {p: 1, item: item/lootbox/dragon/generic_lesser2, n: [5, 5]}
+      - {p: 1, item: item/lootbox/neon_lesser, n: [5, 5]}
+      - {p: 1, item: item/lootbox/geode/crystal_lesser, n: [10, 10]}
+  bomber_royale_season_1_rare:
+    src: wiki
+    rows:
+      - {p: 1, item: item/consumable/xp_double, n: [2, 5]}
+      - {p: 1, item: item/consumable/crystal_50, n: [2, 5]}
+      - {p: 1, item: item/currency/coin_radiant, n: [4, 12]}
+      - {p: 1, item: item/lootbox/wonder, n: [5, 10]}
+      - {p: 1, item: item/consumable/adventurine_50, n: [5, 10]}
+      - {p: 1, item: item/crafting/chaoscore, n: [6, 20]}
+  # Spookytime Mystery Box
+  lockbox_shadowseve2016_rare: {src: wiki, each: [item/mount/ball_batblack, item/mount/ball_ghost]}
+  # Shaper's Dream
+  lockbox_tower_forge_small_common: {src: wiki, rows: [{p: 1, item: item/crafting/flux, n: [500, 1000]}]}
+  lockbox_tower_forge_small_uncommon: {src: wiki, rows: [{p: 1, item: item/crafting/forge_shadow_02, n: [1, 1]}]}
+  lockbox_tower_forge_small_rare: {src: wiki, rows: [{p: 1, item: item/crafting/forge_shadow_03, n: [1, 1]}]}
+  # Mysterious Trophy Case: Events Edition
+  lockbox_trophy_event_common:
+    src: wiki
+    each: [placeable/deco/trophy_sunfest_panatea_iguana,
+      placeable/deco/events/september2021/trophy_september2021_wildfae_fwarrior,
+      placeable/deco/events/september2021/trophy_september2021_wildfae_juggernaut,
+      placeable/deco/events/september2021/trophy_september2021_wildfae_king,
+      placeable/deco/events/september2021/trophy_september2021_wildfae_mrogue,
+      placeable/deco/events/september2021/trophy_september2021_wildfae_mwarrior,
+      placeable/deco/events/september2021/trophy_september2021_wildfae_queen,
+      placeable/deco/trophy_biped_bunfest_smasher, placeable/deco/trophy_biped_bunfest_thrower,
+      placeable/deco/trophy_bunfestclam, placeable/deco/trophy_sunfest_carys_crab,
+      placeable/deco/trophy_sunfest_carys_diatryma, placeable/deco/trophy_sunfest_carys_iguana,
+      placeable/deco/trophy_sunfest_carys_quetzalcoatlus, placeable/deco/trophy_sunfest_panatea_crab,
+      placeable/deco/trophy_sunfest_panatea_diatryma,
+      placeable/deco/events/september2021/trophy_september2021_wildfae_fcaster,
+      placeable/deco/trophy_sunfest_panatea_quetzalcoatlus, placeable/deco/trophy_sunfest_tysorion_crab,
+      placeable/deco/trophy_sunfest_tysorion_diatryma, placeable/deco/trophy_sunfest_tysorion_iguana,
+      placeable/deco/trophy_sunfest_tysorion_quetzalcoatlus, placeable/deco/trophy_caterpillar_tentacle,
+      placeable/deco/trophy_floateye_pumpkin, placeable/deco/trophy_turkey_shadow,
+      placeable/deco/events/2023/deco_trophy_qutezacoatlus_luck,
+      placeable/deco/events/march2022/deco_trophy_march2022_triceratops_lucky,
+      placeable/deco/events/march2022/deco_trophy_march2022_trex_lucky,
+      placeable/deco/events/march2022/deco_trophy_march2022_trex_flux,
+      placeable/deco/events/march2022/deco_trophy_march2022_triceratops_flux,
+      placeable/deco/events/2023/deco_trophy_qutezacoatlus_flux,
+      placeable/deco/events/2023/deco_trophy_october2023_biped_headless,
+      placeable/deco/events/nov2021/trophy_nov2021_biped_medium_corn_mean,
+      placeable/deco/events/2023/deco_trophy_biped_cake_icecream,
+      placeable/deco/events/2023/deco_trophy_biped_medium_eggman,
+      placeable/deco/events/2023/deco_trophy_crab_cake_chocolate,
+      placeable/deco/events/2023/deco_trophy_crab_cake_strawberry,
+      placeable/deco/events/2023/deco_trophy_mimic_cakeoven, placeable/deco/events/2023/deco_trophy_moray_eggman,
+      placeable/deco/events/2023/deco_trophy_punchbot_beehive,
+      placeable/deco/events/2023/deco_trophy_punchbot_beehive_empty,
+      placeable/deco/events/2023/deco_trophy_soulthief_cake_carrot,
+      placeable/deco/events/2023/deco_trophy_soulthief_cake_pineapple,
+      placeable/deco/events/2023/deco_trophy_stiltstitcher_eggman, placeable/deco/events/august2022/trophy_wolf_chaos,
+      placeable/deco/events/august2022/trophy_wolf_shadow,
+      placeable/deco/events/may2022/deco_trophy_may2022_frostwaspider,
+      placeable/deco/events/nov2021/trophy_nov2021_biped_medium_corn_basic,
+      placeable/deco/events/2023/deco_trophy_biped_cake_bundt,
+      placeable/deco/events/oct2021/trophy_oct2021_biped_tail_werewolf_basic,
+      placeable/deco/events/oct2021/trophy_oct2021_biped_tail_werewolf_caster,
+      placeable/deco/events/oct2021/trophy_oct2021_biped_tail_werewolf_spear,
+      placeable/deco/events/oct2021/trophy_oct2021_luna_quberus,
+      placeable/deco/events/oct2021/trophy_oct2021_quetzalcoatlus_crow,
+      placeable/deco/events/oct2021/trophy_oct2021_quetzalcoatlus_owl,
+      placeable/deco/events/oct2021/trophy_oct2021_wolf_brown, placeable/deco/events/oct2021/trophy_oct2021_wolf_grey,
+      placeable/deco/events/oct2021/trophy_oct2021_wolf_white,
+      placeable/deco/events/september2021/trophy_september2021_boneblade,
+      placeable/deco/events/september2021/trophy_september2021_skeleton_bare,
+      placeable/deco/events/september2021/trophy_september2021_skeleton_knight,
+      placeable/deco/events/september2021/trophy_september2021_skeleton_viking,
+      placeable/deco/events/september2021/trophy_september2021_undying_emperor,
+      placeable/deco/events/september2021/trophy_september2021_wight_king]
+  lockbox_trophy_event_uncommon:
+    src: wiki
+    each: [placeable/deco/events/april2022/deco_trophy_april2022_bunsmasher,
+      placeable/deco/events/2023/deco_trophy_october2023_giant_headless,
+      placeable/deco/events/2023/deco_trophy_dec2023_mimic_ornament, placeable/deco/trophy_golem_flamer,
+      placeable/deco/trophy_krampus, placeable/deco/events/oct2021/trophy_oct2021_quetzalcoatlus_crow_boss,
+      placeable/deco/events/october2022/trophy_october2022_phoenix_owlboss,
+      placeable/deco/events/oct2021/trophy_oct2021_biped_tail_werewolf_spear_boss,
+      placeable/deco/events/september2021/trophy_september2021_golem_zombie,
+      placeable/deco/events/august2022/trophy_giant_shadow_alpha,
+      placeable/deco/events/july2022/deco_trophy_july2022_chuckp, placeable/deco/events/2023/deco_trophy_golem_eggman,
+      placeable/deco/events/2023/deco_trophy_trex_eggman,
+      placeable/deco/events/2023/deco_trophy_punchbot_cake_sprinkles_boss,
+      placeable/deco/events/dec2021/trophy_dec2021_punch, placeable/deco/trophy_sunfest_tysorion_triceratops,
+      placeable/deco/trophy_sunfest_panatea_triceratops, placeable/deco/trophy_sunfest_carys_triceratops,
+      placeable/deco/trophy_golem_bunfest, placeable/deco/trophy_bunfestpinfae]
+  lockbox_trophy_event_rare:
+    src: wiki
+    each: [placeable/deco/events/2023/deco_trophy_bard_bunny,
+      placeable/deco/events/2023/deco_trophy_chloromancer_snowamancer,
+      placeable/deco/events/2023/deco_trophy_crimefighter_carrot,
+      placeable/deco/events/2023/deco_trophy_dinotamer_pool,
+      placeable/deco/events/2023/deco_trophy_faetrickster_valor,
+      placeable/deco/events/2023/deco_trophy_gunslinger_cowboy, placeable/deco/events/2023/deco_trophy_knight_valor,
+      placeable/deco/events/2023/deco_trophy_lunarlancer_quberus,
+      placeable/deco/events/2023/deco_trophy_pirate_decoy_rainbow,
+      placeable/deco/events/2023/deco_trophy_shadowhunter_cupid,
+      placeable/deco/events/2023/deco_trophy_shadowhunter_wolfhunter,
+      placeable/deco/events/2023/deco_trophy_solarion_eggman,
+      placeable/deco/events/2023/deco_trophy_spirittank_xmasdandee,
+      placeable/deco/events/2023/deco_trophy_tomb_raiser_joyfuldead]
+  # its text: "materials normally only found in the Long Shade difficulty"; the counts chosen here
+  lockbox_depths_harvests_common:
+    src: inferred
+    rows:
+      - {p: 1, item: item/crafting/chocolatealgae, n: [10, 20]}
+      - {p: 1, item: item/crafting/cinnabark, n: [10, 20]}
+      - {p: 1, item: item/crafting/coralair, n: [10, 20]}
+      - {p: 1, item: item/crafting/coralcursed, n: [10, 20]}
+      - {p: 1, item: item/crafting/coralfire, n: [10, 20]}
+      - {p: 1, item: item/crafting/coralpetrified, n: [10, 20]}
+      - {p: 1, item: item/crafting/coralwater, n: [10, 20]}
+      - {p: 1, item: item/crafting/deepcoolant, n: [10, 20]}
+      - {p: 1, item: item/crafting/deepmana, n: [10, 20]}
+      - {p: 1, item: item/crafting/deepmold, n: [10, 20]}
+      - {p: 1, item: item/crafting/driedseaweed, n: [10, 20]}
+      - {p: 1, item: item/crafting/frostlichen, n: [10, 20]}
+      - {p: 1, item: item/crafting/irradiantrunefrag, n: [10, 20]}
+      - {p: 1, item: item/crafting/pyriccore, n: [10, 20]}
+      - {p: 1, item: item/crafting/pyriteseashell, n: [10, 20]}
+      - {p: 1, item: item/crafting/ore_lichen, n: [20, 40]}
+      - {p: 1, item: item/crafting/ore_rune, n: [10, 20]}
+      - {p: 1, item: item/crafting/ore_deep, n: [5, 10]}
+  # its text: "one Paragon's Palace themed Decoration"
+  lockbox_prestige_deco:
+    src: inferred
+    each: [placeable/deco/prestige_banner_chains_bot, placeable/deco/prestige_banner_chains_mid_01,
+      placeable/deco/prestige_banner_chains_mid_02, placeable/deco/prestige_banner_chains_top,
+      placeable/deco/prestige_banner_cloth_bot, placeable/deco/prestige_banner_cloth_mid,
+      placeable/deco/prestige_banner_cloth_top, placeable/deco/prestige_carpet_corner,
+      placeable/deco/prestige_chair_covered, placeable/deco/prestige_chair_plain, placeable/deco/prestige_chest_big,
+      placeable/deco/prestige_chest_small, placeable/deco/prestige_lamp_chain, placeable/deco/prestige_lamp_cyan,
+      placeable/deco/prestige_lamp_purple, placeable/deco/prestige_pillow_cyan, placeable/deco/prestige_pillow_purple,
+      placeable/deco/prestige_plant_bot, placeable/deco/prestige_plant_mid, placeable/deco/prestige_plant_top,
+      placeable/deco/prestige_shelf, placeable/deco/prestige_sigil_bot, placeable/deco/prestige_sigil_top,
+      placeable/deco/prestige_table_covered_center, placeable/deco/prestige_table_covered_corner,
+      placeable/deco/prestige_table_covered_edge, placeable/deco/prestige_table_plain_center,
+      placeable/deco/prestige_table_plain_corner, placeable/deco/prestige_table_plain_edge,
+      placeable/deco/prestige_vase_bot_01, placeable/deco/prestige_vase_bot_02, placeable/deco/prestige_vase_top_01,
+      placeable/deco/prestige_vase_top_02, placeable/deco/prestige_vase_top_03]
+  # its text: "decorations used in the Wolves' Den"
+  lockbox_oct2021_deco_box:
+    src: inferred
+    each: [placeable/deco/events/oct2021/deco_big_tree_dead_bot_center,
+      placeable/deco/events/oct2021/deco_big_tree_dead_bot_corner_0,
+      placeable/deco/events/oct2021/deco_big_tree_dead_bot_corner_1,
+      placeable/deco/events/oct2021/deco_big_tree_dead_bot_edge_0,
+      placeable/deco/events/oct2021/deco_big_tree_dead_bot_edge_1,
+      placeable/deco/events/oct2021/deco_big_tree_dead_bot_edge_2,
+      placeable/deco/events/oct2021/deco_big_tree_dead_mid_center,
+      placeable/deco/events/oct2021/deco_big_tree_dead_mid_corner_0,
+      placeable/deco/events/oct2021/deco_big_tree_dead_mid_corner_1,
+      placeable/deco/events/oct2021/deco_big_tree_dead_mid_corner_2,
+      placeable/deco/events/oct2021/deco_big_tree_dead_mid_edge_0,
+      placeable/deco/events/oct2021/deco_big_tree_dead_mid_edge_1,
+      placeable/deco/events/oct2021/deco_big_tree_dead_mid_edge_2,
+      placeable/deco/events/oct2021/deco_big_tree_dead_top_center,
+      placeable/deco/events/oct2021/deco_big_tree_dead_top_corner_0,
+      placeable/deco/events/oct2021/deco_big_tree_dead_top_edge_0,
+      placeable/deco/events/oct2021/deco_big_tree_dead_top_edge_1,
+      placeable/deco/events/oct2021/deco_big_tree_dead_top_edge_2,
+      placeable/deco/events/oct2021/deco_delve_graveyard_candle_red_01,
+      placeable/deco/events/oct2021/deco_delve_graveyard_candle_red_02,
+      placeable/deco/events/oct2021/deco_delve_graveyard_candle_red_03,
+      placeable/deco/events/oct2021/deco_delve_graveyard_candle_red_04,
+      placeable/deco/events/oct2021/deco_delve_graveyard_candle_red_05,
+      placeable/deco/events/oct2021/deco_werewolf_banner_bot, placeable/deco/events/oct2021/deco_werewolf_banner_mid,
+      placeable/deco/events/oct2021/deco_werewolf_banner_top, placeable/deco/events/oct2021/deco_werewolf_bed_center,
+      placeable/deco/events/oct2021/deco_werewolf_bed_corner_01,
+      placeable/deco/events/oct2021/deco_werewolf_bed_corner_02,
+      placeable/deco/events/oct2021/deco_werewolf_bed_edge_01,
+      placeable/deco/events/oct2021/deco_werewolf_bed_edge_02, placeable/deco/events/oct2021/deco_werewolf_bones_01,
+      placeable/deco/events/oct2021/deco_werewolf_bones_02, placeable/deco/events/oct2021/deco_werewolf_bones_03,
+      placeable/deco/events/oct2021/deco_werewolf_bones_04, placeable/deco/events/oct2021/deco_werewolf_cairn_bot_01,
+      placeable/deco/events/oct2021/deco_werewolf_cairn_bot_02,
+      placeable/deco/events/oct2021/deco_werewolf_cairn_mid_01,
+      placeable/deco/events/oct2021/deco_werewolf_cairn_mid_02,
+      placeable/deco/events/oct2021/deco_werewolf_cairn_top_01,
+      placeable/deco/events/oct2021/deco_werewolf_cairn_top_02, placeable/deco/events/oct2021/deco_werewolf_roots_bot,
+      placeable/deco/events/oct2021/deco_werewolf_roots_mid, placeable/deco/events/oct2021/deco_werewolf_roots_top]
+  # its text: "a random Trophy": the creatures'
+  lockbox_trophy_common:
+    src: inferred
+    each: [placeable/deco/giantlands/deco_trophy_giantlands_airfish_radiant,
+      placeable/deco/giantlands/deco_trophy_giantlands_beetle_ashen,
+      placeable/deco/giantlands/deco_trophy_giantlands_biped_giant_ashen_basic,
+      placeable/deco/giantlands/deco_trophy_giantlands_biped_giant_ashen_caster,
+      placeable/deco/giantlands/deco_trophy_giantlands_blastflower_ashen,
+      placeable/deco/giantlands/deco_trophy_giantlands_boot_radiant,
+      placeable/deco/giantlands/deco_trophy_giantlands_caterpillar_ashen,
+      placeable/deco/giantlands/deco_trophy_giantlands_clam_ashen,
+      placeable/deco/giantlands/deco_trophy_giantlands_crab_ashen,
+      placeable/deco/giantlands/deco_trophy_giantlands_giant_radiant_admiral,
+      placeable/deco/giantlands/deco_trophy_giantlands_golem_radiant,
+      placeable/deco/giantlands/deco_trophy_giantlands_hellbug_ashen,
+      placeable/deco/giantlands/deco_trophy_giantlands_lobber_radiant_airmine,
+      placeable/deco/giantlands/deco_trophy_giantlands_pentapod_radiant,
+      placeable/deco/giantlands/deco_trophy_giantlands_robot_cannon_biped_radiant,
+      placeable/deco/giantlands/deco_trophy_giantlands_tripod_radiant, placeable/deco/trophy_archeosaurus_basic,
+      placeable/deco/trophy_bat, placeable/deco/trophy_bat_book, placeable/deco/trophy_bat_shadow,
+      placeable/deco/trophy_bee, placeable/deco/trophy_bee_amperiumdrone, placeable/deco/trophy_bee_shadow,
+      placeable/deco/trophy_bee_shadowshoot, placeable/deco/trophy_beetle, placeable/deco/trophy_beetle_02,
+      placeable/deco/trophy_beetle_jade, placeable/deco/trophy_beetle_sabretooth, placeable/deco/trophy_beetle_shadow,
+      placeable/deco/trophy_beetlegold, placeable/deco/trophy_biped_amperiumbot,
+      placeable/deco/trophy_biped_bunfest_smasher, placeable/deco/trophy_biped_bunfest_thrower,
+      placeable/deco/trophy_biped_shadow_armored_01, placeable/deco/trophy_biped_tail_cat_caster,
+      placeable/deco/trophy_biped_tail_cat_reaper, placeable/deco/trophy_blastflower_greencave,
+      placeable/deco/trophy_blastflower_orangecave, placeable/deco/trophy_blastflower_purplecave,
+      placeable/deco/trophy_boneblade, placeable/deco/trophy_bunfestclam, placeable/deco/trophy_bunfestpinfae,
+      placeable/deco/trophy_cactus_king, placeable/deco/trophy_cactus_man, placeable/deco/trophy_candy_bat,
+      placeable/deco/trophy_candy_bee, placeable/deco/trophy_candy_beetle,
+      placeable/deco/trophy_candy_bipedm_gingerbreadcultist, placeable/deco/trophy_candy_bipedm_gingerbreadman,
+      placeable/deco/trophy_candy_bipedm_icecreamman, placeable/deco/trophy_candy_bipedm_icecreampriest,
+      placeable/deco/trophy_candy_bipedm_muffinking, placeable/deco/trophy_candy_bipedm_muffinman,
+      placeable/deco/trophy_candy_bipedm_popmanblue, placeable/deco/trophy_candy_bipedm_popmanred,
+      placeable/deco/trophy_candy_caterpillar, placeable/deco/trophy_candy_cupcakecatapult,
+      placeable/deco/trophy_candy_pplant, placeable/deco/trophy_candy_punchcake, placeable/deco/trophy_cat_skeleton,
+      placeable/deco/trophy_caterpillar, placeable/deco/trophy_caterpillar_tentacle, placeable/deco/trophy_crab,
+      placeable/deco/trophy_crab_amplauncher, placeable/deco/trophy_crab_blue, placeable/deco/trophy_crab_catskull,
+      placeable/deco/trophy_crab_desert, placeable/deco/trophy_crab_shadow, placeable/deco/trophy_crab_shadowking,
+      placeable/deco/trophy_crystalspider, placeable/deco/trophy_cyberian, placeable/deco/trophy_deathknight,
+      placeable/deco/trophy_decompiler, placeable/deco/trophy_dfaeferog, placeable/deco/trophy_dfaefewar,
+      placeable/deco/trophy_dfaeking, placeable/deco/trophy_dfaemacast, placeable/deco/trophy_dfaemawar,
+      placeable/deco/trophy_dfaequeen, placeable/deco/trophy_diatryma_basic, placeable/deco/trophy_dimetrodon_basic,
+      placeable/deco/trophy_dragon_balefire, placeable/deco/trophy_dragon_ice, placeable/deco/trophy_dragon_red,
+      placeable/deco/trophy_dragonfly_jade, placeable/deco/trophy_dragoni_blue, placeable/deco/trophy_dragoni_green,
+      placeable/deco/trophy_dragoni_purple, placeable/deco/trophy_dragoni_red, placeable/deco/trophy_drake,
+      placeable/deco/trophy_dwhelp, placeable/deco/trophy_faespider, placeable/deco/trophy_faewing,
+      placeable/deco/trophy_firefly, placeable/deco/trophy_floateye_catskull, placeable/deco/trophy_floateye_pumpkin,
+      placeable/deco/trophy_foxspirit_smoky, placeable/deco/trophy_geode_bipedmed_crabwarrior,
+      placeable/deco/trophy_geode_stiltstitcher_shadow, placeable/deco/trophy_geode_stiltstitcher_undertow,
+      placeable/deco/trophy_giant_ice, placeable/deco/trophy_giant_shadow, placeable/deco/trophy_giant_terracotta,
+      placeable/deco/trophy_gila, placeable/deco/trophy_gloomwing, placeable/deco/trophy_golem_ampcannon,
+      placeable/deco/trophy_golem_minebot, placeable/deco/trophy_golem_qbthulhu, placeable/deco/trophy_griffon_shadow,
+      placeable/deco/trophy_icebeetle, placeable/deco/trophy_iguana_green, placeable/deco/trophy_ladybug,
+      placeable/deco/trophy_lavabeetle, placeable/deco/trophy_lavacrab, placeable/deco/trophy_lavaman,
+      placeable/deco/trophy_magmadrak, placeable/deco/trophy_magmito, placeable/deco/trophy_manabeast_air,
+      placeable/deco/trophy_manabeast_fire, placeable/deco/trophy_manabeast_opal,
+      placeable/deco/trophy_manabeast_water, placeable/deco/trophy_manacreature_air,
+      placeable/deco/trophy_manacreature_colorless, placeable/deco/trophy_manacreature_water,
+      placeable/deco/trophy_miner_drudge, placeable/deco/trophy_miner_foreman,
+      placeable/deco/trophy_nautilus_catskull, placeable/deco/trophy_pirate_cannoneer,
+      placeable/deco/trophy_pirate_captain, placeable/deco/trophy_pirate_melee,
+      placeable/deco/trophy_pirate_undead_cannoneer, placeable/deco/trophy_pirate_undead_captain,
+      placeable/deco/trophy_pirate_undead_melee, placeable/deco/trophy_polarworm, placeable/deco/trophy_pplant,
+      placeable/deco/trophy_punchbot, placeable/deco/trophy_punchbot_amperium, placeable/deco/trophy_punchbotshadow,
+      placeable/deco/trophy_quetzalcoatlus_amperium, placeable/deco/trophy_quetzalcoatlus_basic,
+      placeable/deco/trophy_radiant_melee, placeable/deco/trophy_ram_white, placeable/deco/trophy_robospider,
+      placeable/deco/trophy_robot, placeable/deco/trophy_robot_02, placeable/deco/trophy_robot_03,
+      placeable/deco/trophy_robot_cannon_biped_amperium, placeable/deco/trophy_robowraith,
+      placeable/deco/trophy_robowraith_amperium, placeable/deco/trophy_saloonbot, placeable/deco/trophy_sarcosuchus,
+      placeable/deco/trophy_scissorhand_basic, placeable/deco/trophy_scissorhand_shadow,
+      placeable/deco/trophy_shaddude, placeable/deco/trophy_shadknight, placeable/deco/trophy_shadspider,
+      placeable/deco/trophy_sharkman_basic, placeable/deco/trophy_sharkman_caster,
+      placeable/deco/trophy_sharkman_spear, placeable/deco/trophy_shearwing, placeable/deco/trophy_shrikeblue,
+      placeable/deco/trophy_shrooman, placeable/deco/trophy_shroomandark, placeable/deco/trophy_skeledrak,
+      placeable/deco/trophy_skeleton, placeable/deco/trophy_skeleton_emperor, placeable/deco/trophy_skeletonviking,
+      placeable/deco/trophy_skeletonvikingking, placeable/deco/trophy_snowspiritf, placeable/deco/trophy_snowspiritm,
+      placeable/deco/trophy_soulthief_balefire, placeable/deco/trophy_soulthief_jade, placeable/deco/trophy_spider_01,
+      placeable/deco/trophy_spider_amperium, placeable/deco/trophy_steambot, placeable/deco/trophy_steambot_boss,
+      placeable/deco/trophy_stingdrake, placeable/deco/trophy_strangler, placeable/deco/trophy_taseroid,
+      placeable/deco/trophy_tenterror, placeable/deco/trophy_terracotta_warrior, placeable/deco/trophy_trex_basic,
+      placeable/deco/trophy_triceratops_basic, placeable/deco/trophy_trog_ape, placeable/deco/trophy_trog_apeboss,
+      placeable/deco/trophy_trog_bird, placeable/deco/trophy_trog_birdboss, placeable/deco/trophy_trog_dino,
+      placeable/deco/trophy_trog_dinoboss, placeable/deco/trophy_trog_frog, placeable/deco/trophy_trog_frogboss,
+      placeable/deco/trophy_turkey_shadow, placeable/deco/trophy_vesracna, placeable/deco/trophy_waspider,
+      placeable/deco/trophy_wfaefemcast, placeable/deco/trophy_wfaefewar, placeable/deco/trophy_wfaeking,
+      placeable/deco/trophy_wfaemarog, placeable/deco/trophy_wfaemawar, placeable/deco/trophy_wfaequeen,
+      placeable/deco/trophy_wight, placeable/deco/trophy_wight_caster, placeable/deco/trophy_wight_king,
+      placeable/deco/trophy_wraith, placeable/deco/trophy_wraith_shadow, placeable/deco/trophy_wraithice,
+      placeable/deco/trophy_yeti]
+  # the bosses'
+  lockbox_trophy_uncommon:
+    src: inferred
+    each: [placeable/deco/giantlands/deco_trophy_giantlands_emp_caterpillar_ashen,
+      placeable/deco/giantlands/deco_trophy_giantlands_emp_giant_radiant_admiral,
+      placeable/deco/giantlands/deco_trophy_giantlands_emp_hellbug_ashen, placeable/deco/trophy_baleking,
+      placeable/deco/trophy_baleking_purple, placeable/deco/trophy_boss_dreadnought_darknik,
+      placeable/deco/trophy_boss_hydra_shadow, placeable/deco/trophy_boss_luna, placeable/deco/trophy_boss_pinatagod,
+      placeable/deco/trophy_boss_prophet, placeable/deco/trophy_boss_spikewalker,
+      placeable/deco/trophy_castle_catastrophe_cat_caster_boss, placeable/deco/trophy_dragon_pirate,
+      placeable/deco/trophy_dreammonster, placeable/deco/trophy_geode_jellyfish_shadow,
+      placeable/deco/trophy_geode_lobster_brawler, placeable/deco/trophy_geode_manta_shadow,
+      placeable/deco/trophy_giant_ice_king, placeable/deco/trophy_giant_radiant, placeable/deco/trophy_hydrasnek,
+      placeable/deco/trophy_luna_cassandra, placeable/deco/trophy_pinatagod_trojan,
+      placeable/deco/trophy_pirate_plasmablack_boss, placeable/deco/trophy_pirate_plasmablue_boss,
+      placeable/deco/trophy_pirate_plasmagreen_boss, placeable/deco/trophy_pirate_plasmared_boss,
+      placeable/deco/trophy_prophet_kikaiju, placeable/deco/trophy_punchbot_amperium_boss]
+  # its text: "Trophies unique to this case": the ones no creature's tag names
+  lockbox_trophy_rare:
+    src: inferred
+    each: [placeable/deco/trophy_bat_vampire, placeable/deco/trophy_blueheadbot, placeable/deco/trophy_boot,
+      placeable/deco/trophy_boot_shadow, placeable/deco/trophy_bugbrown, placeable/deco/trophy_dervish,
+      placeable/deco/trophy_golem_seaidol, placeable/deco/trophy_icegolem, placeable/deco/trophy_tortoise_giantbrown,
+      placeable/deco/trophy_tortoise_smallbrown, placeable/deco/trophy_weevil]
+  # its text: "ingredients and mana"; the shares and counts chosen here
+  lockbox_mysticism_common:
+    src: inferred
+    rows:
+      - {p: 4, item: item/currency/mysticism/wild_trovian_mana, n: [10, 25]}
+      - {p: 1, item: item/crafting/mysticism/crystallized_trovian_mana, n: [1, 3]}
+  lockbox_mysticism_uncommon:
+    src: inferred
+    rows:
+      - {p: 1, item: item/currency/mysticism/trovian_mana_air, n: [5, 10]}
+      - {p: 1, item: item/currency/mysticism/trovian_mana_fire, n: [5, 10]}
+      - {p: 1, item: item/currency/mysticism/trovian_mana_water, n: [5, 10]}
+      - {p: 1, item: item/currency/mysticism/wild_trovian_mana, n: [50, 75]}
+  # the Arch Mystic's text: "rare reagents or a wealth of mana"
+  lockbox_mysticism_rare:
+    src: inferred
+    rows:
+      - {p: 1, item: item/currency/mysticism/trovian_mana_opal, n: [5, 10]}
+      - {p: 1, item: item/currency/mysticism/wild_trovian_mana, n: [200, 300]}
+      - {p: 1, item: item/unlocker/mysticism/mana_expansion, n: [3, 5]}
+  # as the Neon Dragon Cache's
+  lockbox_dragon_beard_uncommon: {src: inferred, each: [item/dragon/soul_beard]}
+  # its text: "1 random lamp piece, banner piece, rug piece, table piece, or chair"
+  lockbox_event_july2021_carys_deco:
+    src: inferred
+    each: [placeable/deco/delve/banner_carys_bot, placeable/deco/delve/banner_carys_mid,
+      placeable/deco/delve/banner_carys_top, placeable/deco/delve/carys_chair, placeable/deco/delve/carys_lantern_bot,
+      placeable/deco/delve/carys_lantern_mid, placeable/deco/delve/carys_lantern_top, placeable/deco/delve/carys_rug,
+      placeable/deco/delve/carys_rug_center, placeable/deco/delve/carys_rug_corner,
+      placeable/deco/delve/carys_rug_edge, placeable/deco/delve/carys_table_center,
+      placeable/deco/delve/carys_table_corner, placeable/deco/delve/carys_table_edge]
+  lockbox_event_july2021_panatea_deco:
+    src: inferred
+    each: [placeable/deco/delve/banner_panatea_bot, placeable/deco/delve/banner_panatea_mid,
+      placeable/deco/delve/banner_panatea_top, placeable/deco/delve/panatea_chair,
+      placeable/deco/delve/panatea_lantern_bot, placeable/deco/delve/panatea_lantern_mid,
+      placeable/deco/delve/panatea_lantern_top, placeable/deco/delve/panatea_rug,
+      placeable/deco/delve/panatea_rug_center, placeable/deco/delve/panatea_rug_corner,
+      placeable/deco/delve/panatea_rug_edge, placeable/deco/delve/panatea_table_center,
+      placeable/deco/delve/panatea_table_corner, placeable/deco/delve/panatea_table_edge]
+  lockbox_event_july2021_tysorion_deco:
+    src: inferred
+    each: [placeable/deco/delve/banner_tysorian_bot, placeable/deco/delve/banner_tysorian_mid,
+      placeable/deco/delve/banner_tysorian_top, placeable/deco/delve/tysorian_chair,
+      placeable/deco/delve/tysorian_lantern_bot, placeable/deco/delve/tysorian_lantern_mid,
+      placeable/deco/delve/tysorian_lantern_top, placeable/deco/delve/tysorian_rug,
+      placeable/deco/delve/tysorian_rug_center, placeable/deco/delve/tysorian_rug_corner,
+      placeable/deco/delve/tysorian_rug_edge, placeable/deco/delve/tysorian_table_center,
+      placeable/deco/delve/tysorian_table_corner, placeable/deco/delve/tysorian_table_edge]
+  # its text: "a valuable item or materials"
+  lockbox_daily_complete_rare:
+    src: chosen
+    rows:
+      - {p: 3, item: item/crafting/dragoncoin, n: [2, 4]}
+      - {p: 3, item: item/crafting/boundbrilliance, n: [1, 1]}
+      - {p: 3, item: item/crafting/crystalline_core, n: [10, 20]}
+      - {p: 2, item: item/lootbox/chaoschest_notrade, n: [1, 3]}
+  # the same, twice as much
+  lockbox_win_rare:
+    src: chosen
+    rows:
+      - {p: 3, item: item/crafting/dragoncoin, n: [4, 8]}
+      - {p: 3, item: item/crafting/boundbrilliance, n: [2, 2]}
+      - {p: 3, item: item/crafting/crystalline_core, n: [20, 40]}
+      - {p: 2, item: item/lootbox/chaoschest_notrade, n: [2, 6]}

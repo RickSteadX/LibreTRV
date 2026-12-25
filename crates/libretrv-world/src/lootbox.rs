@@ -124,35 +124,39 @@ pub struct LootboxData {
     pub rolls: BTreeMap<String, Vec<Row>>,
 }
 
-/// A table of every item of the catalog whose tags hold `tag`, each one of them at a weight of 1
-/// (the title boxes': `lockbox_titles_rare` of the items tagged `lootbox_title_rare`).
+/// A table of every item of the catalog whose tags hold `tag`, or whose path starts as `under`,
+/// each one of them at a weight of 1 (the title boxes': `lockbox_titles_rare` of the items tagged
+/// `lootbox_title_rare`; the Battle Mode Box's banners).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaggedTable {
     /// Its source.
     pub src: Source,
     /// The item tag.
-    pub tag: String,
+    #[serde(default)]
+    pub tag: Option<String>,
+    /// The starts of the items' paths.
+    #[serde(default)]
+    pub under: Vec<String>,
     /// The items left out, by path.
     #[serde(default)]
     pub except: Vec<String>,
 }
 
 impl TaggedTable {
-    /// The table of `items` it makes; `None` when no item holds its tag.
+    /// The table of `items` it makes; `None` when no item holds its tag or path.
     fn table(&self, items: &ItemCatalog) -> Option<Table> {
-        let tagged = (items.items.iter())
-            .filter(|def| def.tags.contains(&self.tag) && !self.except.contains(&def.path));
-        let rows: Vec<Row> = tagged
-            .map(|def| Row {
-                p: 1.0,
-                item: Some(def.path.clone()),
-                ..Row::default()
-            })
-            .collect();
+        let named = |def: &&ItemDef| {
+            let tagged = self.tag.as_ref().is_some_and(|tag| def.tags.contains(tag));
+            let under = |path: &String| def.path.starts_with(path);
+            (tagged || self.under.iter().any(under)) && !self.except.contains(&def.path)
+        };
+        let tagged = items.items.iter().filter(named);
+        let rows: Vec<Row> = tagged.map(|def| Row::of(def.path.clone())).collect();
         (!rows.is_empty()).then_some(Table {
             src: self.src,
             rows,
+            each: Vec::new(),
         })
     }
 }
@@ -381,7 +385,11 @@ impl Amounts {
 pub struct Table {
     /// Its source.
     pub src: Source,
+    #[serde(default)]
     pub rows: Vec<Row>,
+    /// Items as rows of a weight of 1 each, at the default amounts; read into `rows`.
+    #[serde(default)]
+    pub each: Vec<String>,
 }
 
 /// One row of a table: an item, a gem, a piece or another table.
@@ -423,6 +431,15 @@ pub struct Row {
 }
 
 impl Row {
+    /// A row of `item` at a weight of 1.
+    fn of(item: String) -> Self {
+        Self {
+            p: 1.0,
+            item: Some(item),
+            ..Self::default()
+        }
+    }
+
     /// Whether its `step`, if any, is above 0 and goes from its `n`'s lowest to its highest.
     fn steps_fit(&self) -> bool {
         self.step.is_none_or(|step| {
@@ -535,7 +552,12 @@ impl LootboxData {
 
     /// The data of the file's text.
     pub fn parse(text: &str) -> Result<Self, DataError> {
-        serde_norway::from_str(text).map_err(|error| DataError(format!("lootboxes.yaml: {error}")))
+        let mut data: Self = serde_norway::from_str(text)
+            .map_err(|error| DataError(format!("lootboxes.yaml: {error}")))?;
+        for table in data.tables.values_mut() {
+            table.rows.extend(table.each.drain(..).map(Row::of));
+        }
+        Ok(data)
     }
 }
 
@@ -1272,6 +1294,7 @@ fn gem_tier_table(
     Some(Table {
         src: rule.src,
         rows,
+        each: Vec::new(),
     })
 }
 

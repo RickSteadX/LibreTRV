@@ -12,42 +12,39 @@ use libretrv_world::{ItemStack, SessionId, WorldContent, WorldEvent};
 
 use crate::common::{Harness, content, flat_worlds, install_root};
 
-/// The boxes whose tiers had no table before these, each opened once.
-const BOXES: [&str; 23] = [
-    "item/lootbox/adventure/ugc_adventure_box",
-    "item/lootbox/adventure/ugc_adventure_box_notrade",
-    "item/lootbox/adventure_lunchbox",
-    "item/lootbox/geode/geodevug_lesser",
-    "item/lootbox/geode/builders_box",
-    "item/lootbox/geode/builders_chest",
-    "item/lootbox/geode/builders_vault",
-    "item/lootbox/neon_lesser",
-    "item/lootbox/neon_greater",
-    "item/lootbox/neon_greater_gold",
-    "item/lootbox/update/luminopolis_bonus_materials",
+/// Boxes a player comes by here, from a delve's chest, a battle, a bench or a shop.
+const REACHED: [&str; 14] = [
+    "item/lootbox/trophy",
     "item/lootbox/delve_cache",
-    "item/lootbox/delve_cache_gold",
-    "item/lootbox/delve_freerange",
-    "item/lootbox/delve_flag_cache_physical",
-    "item/lootbox/delve_flag_cache_magical",
-    "item/lootbox/delve_flag_cache_health",
-    "item/lootbox/delve_memento_cache",
-    "item/lootbox/gems/tier8_opal",
-    "item/lootbox/gems/tier9_opal",
-    "item/lootbox/gems/tier10_opal",
-    "item/lootbox/holiday/thanksgiving",
-    "item/lootbox/event/november2023",
+    "item/lootbox/mysticism",
+    "item/lootbox/mysticism_gold",
+    "item/lootbox/pvp/bannerbox_001",
+    "item/lootbox/pvp/daily_complete",
+    "item/lootbox/pvp/daily_win",
+    "item/lootbox/pvp/standard",
+    "item/lootbox/pet_cat_01",
+    "item/lootbox/pet_raptor_01",
+    "item/lootbox/pet_punchbot_01",
+    "item/lootbox/prestige_deco",
+    "item/lootbox/depths_harvests",
+    "item/lootbox/adventure/vday_2016",
 ];
 
-/// What the table `name` may give, through the tables it draws from: its items and pieces, and
-/// `item/gem/` for a gem row.
+/// What the table `name` may give, through the tables it draws from: its items and pieces, and the
+/// start of the paths of what it makes.
 fn gives(tables: &BTreeMap<String, Table>, name: &str, into: &mut BTreeSet<String>) {
     for row in tables.get(name).map_or(&[][..], |table| &table.rows[..]) {
         into.extend(row.item.clone());
         into.extend(row.gear.as_ref().and_then(|gear| gear.item.clone()));
+        // A made gem, a vault's piece or a class's item, by the start of its path.
         if row.gem.is_some() {
             into.insert("item/gem/".to_owned());
         }
+        if row.gear.as_ref().is_some_and(|gear| gear.vault) {
+            into.insert("equipment/".to_owned());
+        }
+        let of_class = row.class_item.as_ref();
+        into.extend(of_class.and_then(|path| Some(path.split_once('{')?.0.to_owned())));
         if let Some(table) = &row.table {
             gives(tables, table, into);
         }
@@ -63,8 +60,8 @@ fn held(t: &Harness, session: u64, prefab: &str) -> Option<(u32, i64)> {
     slot.map(|(bag, _, slot)| (bag.index(), i64::try_from(slot.item.id.0).unwrap()))
 }
 
-/// Each box opens, by its key where its rule takes one, to an item of its drawn tier's own
-/// table, and the key is taken.
+/// Every box with its tables opens, by its key where its rule takes one, to an item of its drawn
+/// tier's own table, and the key is taken; [`REACHED`] are among them.
 #[test]
 fn box_opens_from_own_table() {
     let Some(root) = install_root() else {
@@ -76,7 +73,15 @@ fn box_opens_from_own_table() {
     let store = Store::open_in_memory().unwrap();
     let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
     let book = &content.lootboxes;
-    for (session, path) in (1..).zip(BOXES) {
+    let mut open = Vec::new();
+    for def in &content.items.items {
+        if def.lockbox.as_ref().is_some_and(|own| book.opens(own)) {
+            open.push(def.path.as_str());
+        }
+    }
+    let closed: Vec<_> = REACHED.iter().filter(|path| !open.contains(path)).collect();
+    assert!(closed.is_empty(), "{closed:?} do not open");
+    for (session, path) in (1..).zip(open) {
         let def = content.items.get(path).expect("the box");
         let lockbox = def.lockbox.as_ref().expect("a lockbox");
         // A served rule, one that takes a key first.
@@ -121,8 +126,9 @@ fn box_opens_from_own_table() {
         let tag = &lockbox.tiers[usize::try_from(reward.tier).unwrap()];
         let mut own = BTreeSet::new();
         gives(book.tables(), tag, &mut own);
-        let of_own = own.contains(&reward.prefab)
-            || (own.contains("item/gem/") && reward.prefab.starts_with("item/gem/"));
+        let starts =
+            |path: &&String| path.ends_with(['/', '_']) && reward.prefab.starts_with(*path);
+        let of_own = own.contains(&reward.prefab) || own.iter().any(|path| starts(&path));
         assert!(of_own, "{path}: {} is not of {tag}", reward.prefab);
         for cost in &rule.costs {
             let kept = held(&t, session, &cost.prefab);

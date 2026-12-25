@@ -338,11 +338,12 @@ async fn lockbox_open_is_refused() {
 /// The Trove of Wonders (the install's 0x1E2: Normal Unlock, Free over every tier, and Karma
 /// Unlock the rare) opens to a row of data/lootboxes.yaml's tables of its tags. From the 20
 /// opens of the Drowned World capture: 4 to 10 Wonder Shards common, 50 Wonder Shards or 5 more
-/// boxes uncommon, the rare the uncommon's.
+/// boxes uncommon. Rare, one of the mounts its page lists.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trove_of_wonders_opens() {
     const WONDER: &str = "item/lootbox/wonder";
     const SHARD: &str = "item/wondershard";
+    const MOUNT: &str = "item/mount/rocket";
     let rule = |kind, tiers, step| UnlockRule {
         kind,
         tiers,
@@ -366,7 +367,7 @@ async fn trove_of_wonders_opens() {
         ..ItemDef::new(WONDER)
     };
     let rows = vec![row(ContainerKind::Adventure, 0, WONDER, 1)];
-    let items = vec![wonder, crafting(SHARD, true)];
+    let items = vec![wonder, crafting(SHARD, true), crafting(MOUNT, false)];
     let (mut harness, tap, mut session, own) =
         start(items, LootboxData::builtin(), rows, json!({})).await;
     let chest = first_in_bag(&tap);
@@ -377,7 +378,8 @@ async fn trove_of_wonders_opens() {
     let told = told(&tap, own, before);
     let rows = |tier: i64| match tier {
         0 => (4..=10).map(|n| (SHARD, n)).collect::<Vec<_>>(),
-        _ => vec![(SHARD, 50), (WONDER, 5)],
+        1 => vec![(SHARD, 50), (WONDER, 5)],
+        _ => vec![(MOUNT, 1)],
     };
     let answers = (0..3).flat_map(|tier| {
         rows(tier).into_iter().map(move |(prefab, count)| {
