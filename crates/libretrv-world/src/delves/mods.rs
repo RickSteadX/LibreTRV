@@ -14,7 +14,7 @@ use super::devices::{DelveDevice, DeviceKind};
 use super::events::Part;
 use super::later::What;
 use super::plan::{self, TierPlan};
-use super::types::SpawnForm;
+use super::types::{SpawnForm, region_of};
 use crate::effects::{Outcome, SpawnRequest, Via};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Instance, Sim};
@@ -655,6 +655,38 @@ pub fn pressure(
     );
     if let (Some(&id), Some(delve)) = (added.first(), instance.delve.as_mut()) {
         delve.mods.pressure.insert(session, id);
+    }
+    events
+}
+
+/// `session`'s dead player is back to life at `now`: the mutator on now and Under Pressure go on
+/// it again, whose effects its death ended. A mutator of stat modifiers alone outlived it.
+pub(crate) fn came_back(
+    instance: &mut Instance,
+    session: SessionId,
+    now: Instant,
+) -> Vec<Outgoing> {
+    let Some(delve) = instance.delve.as_mut() else {
+        return Vec::new();
+    };
+    let ended = |id: Option<&EntityId>| id.is_none_or(|id| instance.sim.effects.get(*id).is_none());
+    let mutator = (delve.mods.mutator.as_ref())
+        .filter(|mutator| ended(mutator.held.get(&session)))
+        .and_then(|mutator| data().mutators.get(&mutator.deco))
+        .filter(|row| !row.stats);
+    if ended(delve.mods.pressure.get(&session)) {
+        delve.mods.pressure.remove(&session);
+    }
+    let mut events = Vec::new();
+    if let Some((id, told)) = mutator.and_then(|row| hold(instance, session, row, now)) {
+        events.extend(told);
+        if let Some(mutator) = (instance.delve.as_mut()).and_then(|d| d.mods.mutator.as_mut()) {
+            mutator.held.insert(session, id);
+        }
+    }
+    let at = instance.sim.players.get(&session).map(|p| p.position.x);
+    if let Some(x) = at {
+        events.extend(pressure(instance, session, region_of(x), now));
     }
     events
 }
@@ -1873,5 +1905,42 @@ mod tests {
         assert!(to(&out, 1).iter().any(
             |event| matches!(event, WorldEvent::EffectRemoved { holder, .. } if *holder == player)
         ));
+    }
+
+    /// A player back from a death holds the tier's mutator and Under Pressure again.
+    #[test]
+    fn delve_effects_return_after_death() {
+        let (_store, mut registry, world) = world(160);
+        let mut now = Instant::now();
+        let instance = registry.instance_mut(world).unwrap();
+        let player = instance.sim.players[&PLAYER].entity;
+        let vampire = tier(instance, 0, |plan| {
+            plan.mutator.as_ref().is_some_and(|m| m.1 == "vampirism")
+        });
+        let _ = mutator_on(instance, vampire.n, now);
+        let _ = pressure(instance, PLAYER, 0, now);
+        let ours = |instance: &Instance| {
+            let mut held = held(instance, player);
+            held.retain(|path| path == VAMPIRISM || path == PRESSURE);
+            held.sort();
+            held
+        };
+        assert_eq!(ours(instance), [PRESSURE, VAMPIRISM]);
+        let _ = instance.sim.fall_out(PLAYER, now);
+        now += Duration::from_millis(40);
+        let _ = registry.tick(now);
+        assert!(ours(registry.instance(world).unwrap()).is_empty());
+        for _ in 0..200 {
+            now += Duration::from_millis(40);
+            let _ = registry.tick(now);
+        }
+        let instance = registry.instance_mut(world).unwrap();
+        assert!(instance.sim.players[&PLAYER].death.is_none(), "not back");
+        assert_eq!(ours(instance), [PRESSURE, VAMPIRISM]);
+        // Held as before: they come off with the boss and at the leave.
+        let _ = boss_died(instance, vampire.n, now);
+        assert_eq!(ours(instance), [PRESSURE]);
+        let _ = left(instance, PLAYER, now);
+        assert!(ours(instance).is_empty());
     }
 }

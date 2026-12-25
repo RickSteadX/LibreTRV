@@ -18,7 +18,9 @@ use crate::geom::BlockPos;
 use crate::guard::{self, EditCause, PLACE_DAMAGE_TYPE};
 use crate::terrain::TerrainGenerator;
 use crate::traps::Transient;
+use crate::void_rescue::KillPlane;
 use crate::wear::BlockTool;
+use crate::worlds::Realm;
 
 /// How high a step a box climbs as it moves into it, in blocks: the client lifts the box by
 /// 1.00001, moves it on and sets it down on what it finds (`FUN_1408d8420`).
@@ -53,6 +55,11 @@ pub trait Terrain {
     /// Whether the block in `cell` stops a box, as the client's collision decides
     /// ([`block_kinds::collides`]).
     fn solid(&self, cell: [i32; 3]) -> bool;
+
+    /// Whether nothing is under it: what stands at its lowest cells fell out of the world.
+    fn bottomless(&self) -> bool {
+        false
+    }
 }
 
 /// A box's least and greatest corners.
@@ -472,6 +479,17 @@ impl Terrain for Blocks<'_> {
             || self
                 .cell_at(BlockPos::new(x, y, z), self.open)
                 .is_some_and(|cell| block_kinds::collides(cell.kind))
+    }
+
+    /// A world whose players die below its kill plane.
+    fn bottomless(&self) -> bool {
+        let ground = (self.generator.columns())
+            .and_then(ColumnTerrain::set)
+            .and_then(|set| set.adventure_ground());
+        ground.is_some_and(|ground| match ground.recipe().realm {
+            Realm::Adventure2(key) => KillPlane::of_file(key.file()).is_some(),
+            _ => false,
+        })
     }
 }
 

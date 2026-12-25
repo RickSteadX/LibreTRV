@@ -556,6 +556,16 @@ fn arrival(n: u32) -> [f32; 3] {
     [origin(n) + x, y, z]
 }
 
+/// Where a member who comes back to `delve` starts: at the start of the last tier that began, as
+/// through its portal, which is gone once nobody stands behind it. The service's index is no
+/// guide: it names the next tier before the station starts it. `None` in the first tier, whose
+/// start is the world's spawn.
+#[must_use]
+pub fn way_back(delve: &super::Delve) -> Option<[f32; 3]> {
+    let (&n, _) = delve.path.tiers.last_key_value()?;
+    (n > 0).then(|| arrival(n))
+}
+
 /// `session`'s player taken to tier `to`'s start at `now`. `TeleportTo` goes to its client, the
 /// player is moved there, and its region is entered (the 0x37C follows the TeleportTo). The
 /// column view's pass runs at once. Then every portal no player stands behind leaves a moment
@@ -1143,6 +1153,8 @@ mod tests {
         let stood = stand(instance, 0, spot, DeviceKind::Station, None, now);
         let (station, _) = spawn_of(&stood, DeviceKind::Station).unwrap();
         let _ = super::super::record::append(instance, 0, now);
+        // Tier 1 is announced, not begun: a member who comes back still has tier 0 to walk.
+        assert_eq!(way_back(instance.delve().unwrap()), None);
 
         // Ready on its first tick once tier 1's record is in.
         let _ = until(&mut registry, &mut now, 1_400, |_, events| {
@@ -1223,6 +1235,7 @@ mod tests {
         assert!(order.is_sorted(), "{order:?} {to_alice:#?}");
         let tiers = &registry.delve(world).unwrap().service().state().tiers;
         assert!(tiers[1].path_start_ms > 0, "tier 1 began");
+        assert_eq!(way_back(registry.delve(world).unwrap()), Some(arrival(1)));
         // The station leaves 29-39 ms on.
         let _ = until(&mut registry, &mut now, 120, |_, events| {
             gone(events, station)

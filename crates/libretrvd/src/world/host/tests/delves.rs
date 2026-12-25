@@ -9,12 +9,18 @@ use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_content::binfab::{self, Value};
 use libretrv_entity::{EntityView, Val};
 use libretrv_frame::FramingKeys;
-use libretrv_store::{Actor, Store, WorldKind};
-use libretrv_world::delves::{DelveData, Refusal};
+use libretrv_store::{AccountId, Actor, NewWorld, Store, WorldId, WorldKind};
+use libretrv_world::Outgoing;
+use libretrv_world::delves::events::DelveEvent;
+use libretrv_world::delves::{DelveData, DelveOrder, Refusal};
 
 use crate::protocol::{self, WorldTime};
 use crate::sessions::{AccountInfo, Assignment};
 use crate::travel::{self, Destination};
+use crate::world::Instance;
+use crate::world::host::WorldHost;
+
+use super::delves_public::{enter, server, until};
 
 /// `/delve 23` of an admin in the hub. The transfer is `{0: 3, 3: 10, 4: 17, 6: "geode_delve"}`
 /// and `NM_WORLD_INFO {4: 17, 5: 3, 7: 8}`, with no f6 (O 4/4). f28 is of run 1's values. Then
@@ -168,5 +174,105 @@ async fn admin_delve_round_trip() {
     );
     let refused = travel::change_world(&shared, &session, Destination::Delve(world)).await;
     assert_eq!(refused, Err(protocol::WORLD_ACCESS_DENIED));
+    server.shutdown().await;
+}
+
+/// A private delve of `account` alone, entered from the world `from`, served.
+async fn private(
+    shared: &Arc<crate::server::Shared>,
+    account: AccountId,
+    from: WorldId,
+) -> Arc<Instance> {
+    let data = &DelveData::builtin().world;
+    let order = DelveOrder {
+        hub: Some(from),
+        ..DelveOrder::private(data, 23, vec![account])
+    };
+    travel::serve_delve(shared, order).await.unwrap()
+}
+
+/// A member whose connection ended without a logout, or whose session still stands in the delve,
+/// logs in back into it while it is open: at its entry, or at the start of the last tier that
+/// began. The delve waits for it a fresh linger. Closed, the login goes to the hub.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn login_goes_back_into_open_delve() {
+    let (server, accounts) = server(&["test-glyph-back"]).await;
+    let shared = Arc::clone(&server.shared);
+    let account = accounts[0];
+    let hub = shared.worlds.hub().unwrap();
+    let delve = private(&shared, account, hub.world.id).await;
+    let world = delve.world.id;
+    let player = enter(&shared, &delve, account, 7).await;
+    let placed = async || {
+        let login = shared.assigned(account).await.unwrap();
+        (login.instance.world.id, login.arrival)
+    };
+    assert_eq!(placed().await, (world, None), "still in it");
+    shared.worlds.left(player.id());
+    shared.left_world(&player.session, &delve.world, Some([1.0; 3]));
+    assert_eq!(placed().await, (world, None), "left it");
+    // The last second of the linger: the login's own begins.
+    let session = player.id();
+    let waits = move |store: &mut Store, host: &mut WorldHost| {
+        let (now, linger) = (Instant::now(), Duration::from_secs(120));
+        host.leave(store, session);
+        assert!(host.end_idle_delves(store, now, linger).is_empty());
+        assert_eq!(host.login_back(world, account, None), Ok(None));
+        assert!(host.end_idle_delves(store, now + linger, linger).is_empty());
+        let _ = host.registry.delve_tier_start(world, 1, now);
+    };
+    delve.host.call_world(waits).await.unwrap();
+    shared.left_world(&player.session, &delve.world, Some([1.0; 3]));
+    let start = Some([864.5, 224.0, 32.5]);
+    assert_eq!(placed().await, (world, start), "in its second tier");
+    let close = move |_: &mut Store, host: &mut WorldHost| host.close_delve(world);
+    assert!(delve.host.call_world(close).await.unwrap());
+    shared.left_world(&player.session, &delve.world, Some([1.0; 3]));
+    assert_eq!(placed().await, (hub.world.id, None), "closed");
+    server.shutdown().await;
+}
+
+/// A delve that closes with the world its player came from ended sends the player to the hub.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closed_delve_sends_home_to_hub() {
+    let (server, accounts) = server(&["test-glyph-home"]).await;
+    let shared = Arc::clone(&server.shared);
+    let hub = shared.worlds.hub().unwrap().world.id;
+    let delve = private(&shared, accounts[0], WorldId(9_999)).await;
+    let player = enter(&shared, &delve, accounts[0], 8).await;
+    let to = player.id();
+    let home = move |_: &mut Store, host: &mut WorldHost| {
+        let event = libretrv_world::WorldEvent::Delve(DelveEvent::Transfer { to: None });
+        host.route(vec![Outgoing { to, event }], None);
+    };
+    delve.host.call_world(home).await.unwrap();
+    until(|| player.session.assignment().world == hub).await;
+    server.shutdown().await;
+}
+
+/// The worlds of delves and caves that a stop left in the store go at the next start, no port kept
+/// for them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leftover_delves_go_at_start() {
+    let mut store = Store::open_in_memory().unwrap();
+    let left = [
+        ("delve-23", WorldKind::Delve),
+        ("cave-a", WorldKind::GeodeCave),
+    ];
+    for (name, kind) in left {
+        let world = NewWorld::new(name, kind);
+        store.worlds().create(Actor::server(), &world).unwrap();
+    }
+    let server = crate::ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
+        .store(store)
+        .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
+        .start()
+        .await
+        .unwrap();
+    let kept = (server.shared.store).call(|store| store.worlds().list().unwrap());
+    let kinds: Vec<WorldKind> = (kept.await.unwrap().iter())
+        .map(|world| world.kind)
+        .collect();
+    assert_eq!(kinds, [WorldKind::Hub]);
     server.shutdown().await;
 }

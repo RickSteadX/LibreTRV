@@ -5798,6 +5798,7 @@ impl Instance {
         events.extend(self.put_on_calendar(session, now));
         events.extend(self.put_on_rested(session, now));
         events.extend(self.rewear_zone(session, now));
+        events.extend(crate::delves::mods::came_back(self, session, now));
         events
     }
 }

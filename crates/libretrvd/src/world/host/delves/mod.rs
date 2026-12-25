@@ -357,8 +357,8 @@ impl WorldHost {
         }
     }
 
-    /// `to`'s player goes to `world`, a delve's, or back to its delve's hub with `None` (the hub
-    /// without one): a world change, whose `WORLD_TRANSFER` travel sends.
+    /// `to`'s player goes to `world`, a delve's, or back to the world its delve was entered from
+    /// with `None` (the hub without one): a world change, whose `WORLD_TRANSFER` travel sends.
     fn delve_transfer(&self, to: SessionId, world: Option<WorldId>) {
         let here = self.registry.world_of(to);
         let destination = match world {
@@ -373,7 +373,7 @@ impl WorldHost {
                     out
                 } else {
                     let hub = here.and_then(|here| self.registry.delve(here)?.order().hub);
-                    hub.map_or(Destination::Hub, Destination::World)
+                    hub.map_or(Destination::Hub, Destination::Home)
                 }
             }
         };
@@ -426,6 +426,27 @@ impl WorldHost {
             _ if self.delve_full(world, account) => Err(Refusal::Full),
             admitted => admitted,
         }
+    }
+
+    /// Where a login of `account` that goes back into `world` starts: at `left`, where its player
+    /// stood, but in a delve at its last tier's start ([`libretrv_world::delves::station::way_back`]),
+    /// `None` for the world's spawn. The delve gets a fresh linger, for its player counts only
+    /// once its client has loaded. Refused by a delve that has no seat for it
+    /// ([`WorldHost::delve_seat`]) and by a world that ended.
+    pub(crate) fn login_back(
+        &mut self,
+        world: WorldId,
+        account: AccountId,
+        left: Option<[f32; 3]>,
+    ) -> Result<Option<[f32; 3]>, Refusal> {
+        self.registry.instance(world).ok_or(Refusal::Closed)?;
+        self.delve_seat(world, account)?;
+        let Some(delve) = self.registry.delve(world) else {
+            return Ok(left);
+        };
+        let start = libretrv_world::delves::station::way_back(delve);
+        self.registry.keep_run(world);
+        Ok(start)
     }
 
     /// The world descriptor anew for `session`'s player joining its delve's world after a tier

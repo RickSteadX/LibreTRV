@@ -169,10 +169,7 @@ impl WorldHost {
         if !data().on || self.club_hq.next.is_some_and(|next| now < next) {
             return;
         }
-        let hubs: Vec<WorldId> = (self.registry.instances())
-            .filter(|instance| instance.kind() == WorldKind::Hub)
-            .map(|instance| instance.id())
-            .collect();
+        let hubs = self.hubs();
         if hubs.is_empty() {
             return;
         }

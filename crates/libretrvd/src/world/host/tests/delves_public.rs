@@ -39,8 +39,8 @@ fn placed(id: u64, prefab: &str, at: [f32; 3]) -> wire::WorldSpawnEntity {
 }
 
 /// A logged-in player in the hub: its session, its world outbox and its AS lines.
-struct Player {
-    session: Arc<Session>,
+pub(super) struct Player {
+    pub(super) session: Arc<Session>,
     account: AccountId,
     entity: u64,
     outbox: OutboxReader,
@@ -50,7 +50,7 @@ struct Player {
 }
 
 impl Player {
-    fn id(&self) -> SessionId {
+    pub(super) fn id(&self) -> SessionId {
         SessionId(self.session.id)
     }
 
@@ -123,7 +123,7 @@ impl Player {
 }
 
 /// A server with `world.delves`, the sign in its hub and the queue effect in its content.
-async fn server(accounts: &[&str]) -> (RunningServer, Vec<AccountId>) {
+pub(super) async fn server(accounts: &[&str]) -> (RunningServer, Vec<AccountId>) {
     let mut store = Store::open_in_memory().unwrap();
     let admin = Actor::Admin { uid: 1, pid: 1 };
     let accounts: Vec<AccountId> = (accounts.iter())
@@ -151,7 +151,12 @@ async fn server(accounts: &[&str]) -> (RunningServer, Vec<AccountId>) {
 }
 
 /// `account` logged in and in the hub as entity `entity` (`n` its glyph's tail).
-async fn enter(shared: &Arc<Shared>, hub: &Arc<Instance>, account: AccountId, n: u64) -> Player {
+pub(super) async fn enter(
+    shared: &Arc<Shared>,
+    hub: &Arc<Instance>,
+    account: AccountId,
+    n: u64,
+) -> Player {
     let glyph = 918_273_645_100 + n;
     let claim = shared.registry.begin_login(glyph, 1).unwrap();
     let info = AccountInfo {
@@ -217,7 +222,7 @@ async fn use_sign(hub: &Arc<Instance>, player: &Player, counter: i64) {
 }
 
 /// Waits until `done` holds, at most 20 s.
-async fn until(done: impl Fn() -> bool) {
+pub(super) async fn until(done: impl Fn() -> bool) {
     let until = Instant::now() + Duration::from_secs(20);
     while !done() {
         assert!(Instant::now() < until, "waited 20 s");

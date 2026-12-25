@@ -37,6 +37,8 @@ pub(crate) enum Destination {
     /// A world named by its id (an admin's `world.tp`), served on demand when trvd serves it so
     /// ([`serve_named`]).
     World(WorldId),
+    /// The world a delve was entered from, the hub once that world has ended ([`serve_home`]).
+    Home(WorldId),
     /// The Shadow Tower's lobby, made on its first visit.
     Lobby,
     /// A run's world ([`serve_run`]).
@@ -262,8 +264,8 @@ pub(crate) async fn into_delve(shared: &Arc<Shared>, account: AccountId, world: 
 }
 
 /// Puppet `puppet`'s trip to `to`, `account` its player's, as its player's world change. It goes
-/// to the hub, a world by its id (a match's end sends its players home), or a delve it may enter
-/// (its seat checked as a client's, [`seat_in_delve`]). Or to an adventure2 world of a level (an
+/// to the hub, a world by its id (a match's end sends its players home, a delve's end too), or a
+/// delve it may enter (its seat checked as a client's, [`seat_in_delve`]). Or to an adventure2 world of a level (an
 /// atlas item's or a placed rank portal's, served as a client's join serves it, no gate). Nowhere
 /// else.
 pub(crate) async fn move_puppet(
@@ -275,6 +277,7 @@ pub(crate) async fn move_puppet(
     let world = match to {
         Destination::Hub => live_hub(shared).await.map(|hub| hub.world.id),
         Destination::World(world) | Destination::Pvp(world) => Some(world),
+        Destination::Home(world) => serve_home(shared, world).await.map(|home| home.world.id),
         Destination::Delve(world) => seat_in_delve(shared, account, world)
             .await
             .ok()
@@ -699,7 +702,7 @@ fn served_lobby(shared: &Shared) -> Option<Arc<Instance>> {
 /// The Shadow Tower's lobby, served: the one trvd serves, else the store's, made now when there
 /// is none ([`WorldHost::serve_lobby`]), on the next free world port. `Err` holds the refusal's
 /// code.
-async fn serve_lobby(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
+pub(crate) async fn serve_lobby(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
     let _creating = shared.worlds.creation_lock().lock().await;
     if let Some(instance) = served_lobby(shared) {
         return Ok(instance);
@@ -989,6 +992,15 @@ pub(crate) async fn serve_named(
         return serve_stopped(shared, world).await.map(Some);
     }
     Ok(None)
+}
+
+/// `world` as [`serve_named`] serves it, or the hub ([`live_hub`]) when trvd serves it no more:
+/// a delve can outlive the world its players came from.
+async fn serve_home(shared: &Arc<Shared>, world: WorldId) -> Option<Arc<Instance>> {
+    match serve_named(shared, world).await {
+        Ok(Some(home)) => Some(home),
+        Ok(None) | Err(_) => live_hub(shared).await,
+    }
 }
 
 /// `world`, an adventure world, the Sky Realm or the lobby that stopped idle, served again on the
@@ -1546,6 +1558,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         }
         // An admin's `world.tp`: a club's world, or one stopped idle, is served on demand.
         Destination::World(world) => serve_named(shared, world).await?,
+        Destination::Home(world) => serve_home(shared, world).await,
         Destination::Lobby => {
             admit(shared, session, crate::world::content::LOBBY_LEVEL).await?;
             Some(serve_lobby(shared).await?)

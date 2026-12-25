@@ -147,9 +147,9 @@ async fn open(
         members: BTreeSet::new(),
         closed: station.closed,
     };
-    let begun = shared
-        .host_of(account)
-        .call_world(move |_, host| host.begin_portal(account, cell, portal));
+    // The station's own thread: its opener may leave it while the run is made.
+    let lobby = shared.host_of(account);
+    let begun = lobby.call_world(move |_, host| host.begin_portal(account, cell, portal));
     let Ok(Some(world)) = begun.await else {
         return Err(no_floor());
     };
@@ -187,7 +187,7 @@ async fn open(
     let stands = move |store: &mut _, host: &mut crate::world::host::WorldHost| {
         host.open_portal(store, world, cell, run, &path);
     };
-    let _ = shared.host_of(account).call_world(stands).await;
+    let _ = lobby.call_world(stands).await;
     let run = opened?;
     info!(account = %account, world = %run, floor, ?at, "a Shadow Tower station opened");
     Ok(())
@@ -534,4 +534,147 @@ async fn stored_clears(shared: &Shared, account: AccountId) -> Clears {
 pub(crate) fn now_ms() -> i64 {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     i64::try_from(since.map_or(0, |since| since.as_millis())).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use libretrv_content::dungeon::{
+        Joint, Kit, PieceCell, PieceCells, PieceObject, PieceSwitch, SWITCHABLE_PORTAL,
+    };
+    use libretrv_content::tables::{FloorLevel, FloorSet, FloorSets};
+    use libretrv_store::{AccountId, Actor, Store};
+    use libretrv_world::tower::{Tower, TowerData};
+    use libretrv_world::{EntityId, SessionId};
+
+    use crate::world::host::{Join, Seat, WorldHost, outbox};
+
+    /// The built-in tower data's tower of one made-up room everywhere, a Normal station in it,
+    /// its floors free.
+    fn station_tower() -> Arc<Tower> {
+        let data = TowerData::builtin().clone();
+        let kits = crate::world::host::tests::one_room_kits();
+        let mut room = Kit::clone(&kits.list()[0]);
+        let shape = Arc::make_mut(&mut room.pieces[0].shape);
+        shape.tags = [(1, [6, 1, 2]), (3, [2, 1, 6]), (4, [4, 1, 6])]
+            .map(|(number, pos)| Joint {
+                number,
+                turns: 0,
+                pos,
+            })
+            .to_vec();
+        let (open, closed) = (data.portals[0].clone(), "placeable/portal/zq_closed");
+        let mut record = vec![0x08, u8::try_from(open.len()).unwrap()];
+        record.extend(open.bytes().chain([0x1E, 0x08]));
+        record.push(u8::try_from(closed.len()).unwrap());
+        record.extend(closed.bytes().chain([0x1E]));
+        let pos = [3, 1, 0];
+        let floor = (0..9).flat_map(|x| (0..9).map(move |z| [x, 0, z]));
+        let cells = PieceCells {
+            cells: floor
+                .map(|pos| PieceCell {
+                    pos,
+                    kind: 21,
+                    data: 0,
+                })
+                .collect(),
+            objects: vec![PieceObject {
+                pos,
+                prefab: open,
+                turns: 0,
+            }],
+            switches: vec![PieceSwitch {
+                cell: PieceCell {
+                    pos,
+                    kind: SWITCHABLE_PORTAL,
+                    data: 0,
+                },
+                record,
+            }],
+            ..PieceCells::default()
+        };
+        let mut pieces = libretrv_world::dungeons::MemoryPieces::new();
+        pieces.insert(room.pieces[0].shape.path.clone(), cells);
+        let pool = data.kits.iter().map(|name| Kit {
+            name: name.clone(),
+            ..room.clone()
+        });
+        let kits = libretrv_world::dungeons::Kits::new(pool.collect(), Arc::new(pieces), &[]);
+        let sets = data.floors.iter().map(|floor| FloorSet {
+            boss: floor.set.clone(),
+            name: String::new(),
+            levels: vec![FloorLevel::default(); 3],
+        });
+        let sets = FloorSets {
+            sets: sets.collect(),
+            ..FloorSets::default()
+        };
+        Arc::new(Tower::new(data, &sets, &kits, |_| Ok(room.clone())).unwrap())
+    }
+
+    /// A station whose opener leaves the lobby while the run is being made still opens on it, each
+    /// world on a thread of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn station_opens_without_its_opener() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = libretrv_frame::FramingKeys::new([1; 16], [2; 16]);
+        let server = crate::ServerBuilder::new(keys, "TEST-1")
+            .store_path(dir.path().join("trvd.db"))
+            .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
+            .tower(station_tower())
+            .start()
+            .await
+            .unwrap();
+        let shared = Arc::clone(&server.shared);
+        let allow = |store: &mut Store| {
+            let admin = Actor::Admin { uid: 1, pid: 1 };
+            let opener = store.accounts().allow(admin, "test-glyph-opener", None);
+            opener.unwrap().id
+        };
+        let account: AccountId = shared.store.call(allow).await.unwrap();
+        // An admin's opening passes every lock.
+        shared.chat_accounts.set([account]);
+        let lobby = crate::travel::serve_lobby(&shared).await.unwrap();
+        let (world, session) = (lobby.world.id, SessionId(1));
+        let join = Join {
+            world,
+            session,
+            account,
+            entity: EntityId(41),
+            outbox: outbox().0,
+            map: None,
+            seat: Seat::Puppet { visible: true },
+            embedded: Vec::new(),
+            shown_name: None,
+            clock: None,
+            started: None,
+        };
+        let joined = move |store: &mut Store, host: &mut WorldHost| host.join(store, join).is_ok();
+        assert!(lobby.host.call_world(joined).await.unwrap());
+        shared.worlds.entered(session, account, &lobby);
+        let cell = shared.tower.as_ref().unwrap().tower.stations()[0].cell;
+        // The run waits for the creation lock, and the opener goes meanwhile.
+        let creating = shared.worlds.creation_lock().lock().await;
+        let opening = tokio::spawn({
+            let shared = Arc::clone(&shared);
+            async move { super::open(&shared, account, cell, 0, 0).await }
+        });
+        let station = async || {
+            let portal = move |_: &mut Store, host: &mut WorldHost| {
+                let portal = host.registry().portal(world, cell);
+                portal.map(|portal| portal.run.is_some())
+            };
+            lobby.host.call_world(portal).await.unwrap()
+        };
+        while station().await.is_none() {
+            assert!(!opening.is_finished(), "{:?}", opening.await);
+            tokio::task::yield_now().await;
+        }
+        shared.worlds.left(session);
+        drop(creating);
+        assert_eq!(opening.await.unwrap(), Ok(()));
+        assert_eq!(station().await, Some(true));
+        server.shutdown().await;
+    }
 }

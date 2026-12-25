@@ -798,34 +798,34 @@ impl WorldHost {
         }
     }
 
-    /// The hub here stands the portal of the match whose lobby takes players, and only that.
+    /// Each hub here stands the portal of the match whose lobby takes players, and only that.
     fn follow_pvp_portal(&mut self, store: &mut Store) {
         let Some(minigames) = self.minigames.clone() else {
             return;
         };
-        let hub = self.registry.hub();
-        let Some(hub) = hub.filter(|&hub| self.registry.instance(hub).is_some()) else {
-            return;
-        };
+        let hubs = self.hubs();
+        self.pvp_portals.retain(|hub, _| hubs.contains(hub));
         let wanted = self.open_match().map(|open| open.portal);
-        if self.pvp_portal.as_ref() == Some(&wanted) {
-            return;
-        }
         let data = &minigames.data.pvp;
         let is_portal =
             |path: &str| (data.modes.values()).any(|mode| mode.portal.eq_ignore_ascii_case(path));
-        let mut events = self.registry.take_objects(store, hub, is_portal);
-        if let Some(portal) = &wanted {
-            let spec = ObjectSpec {
-                path: portal.clone(),
-                cell: self.on_ground(hub, data.portal_at),
-                rotation: 0,
-            };
-            events.extend(self.registry.stand_object(store, hub, &spec));
-            info!(portal, "the hub stands a PvP match's portal");
+        for hub in hubs {
+            if self.pvp_portals.get(&hub) == Some(&wanted) {
+                continue;
+            }
+            let mut events = self.registry.take_objects(store, hub, is_portal);
+            if let Some(portal) = &wanted {
+                let spec = ObjectSpec {
+                    path: portal.clone(),
+                    cell: self.on_ground(hub, data.portal_at),
+                    rotation: 0,
+                };
+                events.extend(self.registry.stand_object(store, hub, &spec));
+                info!(world = %hub, portal, "the hub stands a PvP match's portal");
+            }
+            self.route(events, None);
+            self.pvp_portals.insert(hub, wanted.clone());
         }
-        self.route(events, None);
-        self.pvp_portal = Some(wanted);
     }
 
     /// The match the placed object shown as `subject` in `session`'s player's hub leads to: the
@@ -835,11 +835,8 @@ impl WorldHost {
         let data = self.pvp_data()?;
         let subject = u64::try_from(subject).ok()?;
         let world = self.registry.world_of(session)?;
-        if self.registry.hub() != Some(world) {
-            return None;
-        }
+        let instance = (self.registry.instance(world)).filter(|at| at.kind() == WorldKind::Hub)?;
         let open = self.open_match()?;
-        let instance = self.registry.instance(world)?;
         let portal = (instance.objects()).any(|object| {
             object.entity.map(|entity| entity.0) == Some(subject)
                 && object.path.eq_ignore_ascii_case(&open.portal)

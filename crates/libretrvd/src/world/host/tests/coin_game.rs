@@ -293,3 +293,73 @@ fn fall_out_respawns_at_spawn() {
     let spawn = minigame::spawn_at(cell(SPAWN_AT));
     assert_eq!(at.position.to_array(), spawn);
 }
+
+/// A hub that a fresh hub took over from and one made beside a full hub stand the coin game's and
+/// the PvP match's portals and an event's givers as the hub logins go to does. The portals work,
+/// and go with their run and match.
+#[test]
+fn every_hub_stands_its_portals() {
+    use crate::world::content::{Override, Today};
+    use crate::world::host::OpenMatch;
+    use libretrv_world::adventures::AdventuresData;
+
+    let CoinGame { mut f, .. } = coin_game();
+    let retired = f.host.registry().hub().unwrap();
+    let beside = libretrv_world::Overflow::Hub;
+    let overflow = f.host.serve_overflow(&mut f.store, retired, beside, 1);
+    let overflow = overflow.unwrap().world.id;
+    f.host.retire_hub(overflow);
+    assert_eq!(f.host.registry().hub(), None);
+
+    let run = Run {
+        key: KEY.to_owned(),
+        starts_ms: 0,
+        ends_ms: i64::MAX,
+    };
+    *f.host.challenge_override.lock().unwrap() = Override::Run(run);
+    let pvp = MinigamesData::builtin().pvp.modes["dm_10"].portal.clone();
+    *f.host.pvp_open.lock().unwrap() = Some(OpenMatch {
+        world: f.hub,
+        portal: pvp.clone(),
+    });
+    let (event, row) = AdventuresData::builtin().events.iter().next().unwrap();
+    f.host.today = Today {
+        until: i64::MAX,
+        events: [event.clone()].into_iter().collect(),
+        ..Today::default()
+    };
+    let follow = |f: &mut Fixture| {
+        f.host.follow_event_adventures(&mut f.store);
+        f.host.follow_minigames(&mut f.store, Instant::now());
+        f.host.follow_matches(&mut f.store, Instant::now());
+    };
+    follow(&mut f);
+    let coins = "placeable/portal/minigame_pickup_interactive";
+    let match_world = f.hub;
+    for (session, hub) in [(2, retired), (3, overflow)] {
+        f.hub = hub;
+        let account = f.account(&format!("Player{session}"));
+        f.join(session, account, 40 + session);
+        let session = SessionId(session);
+        f.host.members.get_mut(&session).unwrap().mastery.level = 10;
+        let entity = |path: &str| {
+            let hub = f.host.registry().instance(hub).unwrap();
+            let object = (hub.objects()).find(|object| object.path.eq_ignore_ascii_case(path));
+            let entity = object.unwrap_or_else(|| panic!("no {path}")).entity;
+            entity.unwrap().0.cast_signed()
+        };
+        entity(&row.givers[0].prefab);
+        assert!(f.host.minigame_portal_use(session, entity(coins)));
+        let led = f.host.pvp_portal_use(session, entity(&pvp));
+        assert_eq!(led, Some(match_world));
+    }
+
+    *f.host.challenge_override.lock().unwrap() = Override::Stopped { until_ms: i64::MAX };
+    *f.host.pvp_open.lock().unwrap() = None;
+    follow(&mut f);
+    for hub in [retired, overflow] {
+        let hub = f.host.registry().instance(hub).unwrap();
+        let mut portals = hub.objects().filter(|o| o.path == coins || o.path == pvp);
+        assert!(portals.next().is_none());
+    }
+}

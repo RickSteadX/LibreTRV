@@ -526,14 +526,13 @@ impl WorldHost {
             return false;
         };
         let world = self.registry.world_of(session);
-        let Some(world) = world.filter(|&world| self.registry.hub() == Some(world)) else {
-            return false;
-        };
-        let portal = self.registry.instance(world).is_some_and(|instance| {
-            (instance.objects()).any(|object| {
-                object.entity.map(|entity| entity.0) == Some(subject)
-                    && minigames.is_portal(&object.path)
-            })
+        let hub = world.and_then(|world| self.registry.instance(world));
+        let portal = hub.is_some_and(|hub| {
+            hub.kind() == WorldKind::Hub
+                && (hub.objects()).any(|object| {
+                    object.entity.map(|entity| entity.0) == Some(subject)
+                        && minigames.is_portal(&object.path)
+                })
         });
         let mastery = self
             .members
@@ -542,38 +541,45 @@ impl WorldHost {
         portal && mastery >= self.schedule.min_mastery()
     }
 
-    /// The hub here stands the portal of the coin game its run is, and only that;
+    /// The hubs here: the one logins go to, one a fresh hub took over from while its players stay,
+    /// and one made beside a full hub.
+    pub(super) fn hubs(&self) -> Vec<WorldId> {
+        let hubs = (self.registry.instances()).filter(|instance| instance.kind() == WorldKind::Hub);
+        hubs.map(libretrv_world::Instance::id).collect()
+    }
+
+    /// Each hub here stands the portal of the coin game its run is, and only that;
     /// the first call also takes away a portal a stop left standing.
     fn follow_minigame_portal(&mut self, store: &mut Store) {
         let Some(minigames) = self.minigames.clone() else {
             return;
         };
-        let hub = self.registry.hub();
-        let Some(hub) = hub.filter(|&hub| self.registry.instance(hub).is_some()) else {
-            return;
-        };
+        let hubs = self.hubs();
+        self.minigame_portals.retain(|hub, _| hubs.contains(hub));
         let wall = self.registry.wall_ms(Instant::now());
-        let run = self.run_in(hub, wall);
-        let wanted = run
-            .and_then(|run| minigames.game(&run.key))
-            .map(|game| game.portal.clone());
-        if self.minigame_portal.as_ref() == Some(&wanted) {
-            return;
+        for hub in hubs {
+            let run = self.run_in(hub, wall);
+            let wanted = run
+                .and_then(|run| minigames.game(&run.key))
+                .map(|game| game.portal.clone());
+            if self.minigame_portals.get(&hub) == Some(&wanted) {
+                continue;
+            }
+            let mut events = self
+                .registry
+                .take_objects(store, hub, |path| minigames.is_portal(path));
+            if let Some(portal) = &wanted {
+                let spec = ObjectSpec {
+                    path: portal.clone(),
+                    cell: self.on_ground(hub, minigames.data.portal_at),
+                    rotation: 0,
+                };
+                events.extend(self.registry.stand_object(store, hub, &spec));
+                info!(world = %hub, portal, "the hub stands its coin game's portal");
+            }
+            self.route(events, None);
+            self.minigame_portals.insert(hub, wanted);
         }
-        let mut events = self
-            .registry
-            .take_objects(store, hub, |path| minigames.is_portal(path));
-        if let Some(portal) = &wanted {
-            let spec = ObjectSpec {
-                path: portal.clone(),
-                cell: self.on_ground(hub, minigames.data.portal_at),
-                rotation: 0,
-            };
-            events.extend(self.registry.stand_object(store, hub, &spec));
-            info!(portal, "the hub stands its coin game's portal");
-        }
-        self.route(events, None);
-        self.minigame_portal = Some(wanted);
     }
 
     /// Where a hub portal of the cell `cell` of `hub` stands: on the ground there, a hub whose

@@ -33,13 +33,13 @@ pub(crate) const ADVENTURES_KEY: &str = "adventures";
 
 const DAY_MS: i64 = 24 * 3_600_000;
 
-/// The yearly events whose daily adventures the players and the hub here were last shown
+/// The yearly events whose daily adventures the players and the hubs here were last shown
 /// ([`WorldHost::follow_event_adventures`]): those whose gates the players hold and those whose
-/// givers the hub stands; `None` before the first.
+/// givers each hub stands; none before the first.
 #[derive(Debug, Default)]
 pub(super) struct EventsShown {
     gates: Option<Vec<String>>,
-    givers: Option<Vec<String>>,
+    givers: BTreeMap<WorldId, Vec<String>>,
 }
 
 /// How far each live Geode cave's outbox was read ([`WorldHost::follow_caves`]), by its world:
@@ -908,8 +908,8 @@ impl WorldHost {
     }
 
     /// The yearly events' daily adventures as the calendar has them on: when those
-    /// events change, every player's gates, each change told at once, and the hub's givers, once
-    /// the hub here stands. Nothing before the calendar's day is worked out.
+    /// events change, every player's gates, each change told at once, and the givers of each hub
+    /// here. Nothing before the calendar's day is worked out.
     pub(super) fn follow_event_adventures(&mut self, store: &mut Store) {
         let now = self.registry.wall_ms(Instant::now());
         if self.today.until <= now {
@@ -928,13 +928,19 @@ impl WorldHost {
             }
             self.events_shown.gates = Some(on.clone());
         }
-        if self.events_shown.givers.as_ref() == Some(&on) {
-            return;
+        let hubs = self.hubs();
+        self.events_shown.givers.retain(|hub, _| hubs.contains(hub));
+        for hub in hubs {
+            if self.events_shown.givers.get(&hub) != Some(&on) {
+                self.stand_event_givers(store, hub, &on);
+                self.events_shown.givers.insert(hub, on.clone());
+            }
         }
-        let hub = self.registry.hub();
-        let Some(hub) = hub.filter(|&hub| self.registry.instance(hub).is_some()) else {
-            return;
-        };
+    }
+
+    /// `hub` stands the daily givers of the yearly events `on`, and only those.
+    fn stand_event_givers(&mut self, store: &mut Store, hub: WorldId, on: &[String]) {
+        let data = AdventuresData::builtin();
         let is_giver = |path: &str| data.event_of_giver(path).is_some();
         let mut events = self.registry.take_objects(store, hub, is_giver);
         let givers = (on.iter())
@@ -958,8 +964,7 @@ impl WorldHost {
             events.extend(self.registry.stand_object(store, hub, &spec));
         }
         self.route(events, None);
-        info!(events = ?on, "the hub stands the yearly events' daily givers");
-        self.events_shown.givers = Some(on);
+        info!(world = %hub, events = ?on, "the hub stands the yearly events' daily givers");
     }
 
     /// `session`'s player's completions hold the event gates `gates` from `now`, as one change of

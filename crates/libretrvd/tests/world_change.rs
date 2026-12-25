@@ -201,8 +201,12 @@ async fn unclean_logout_returns_to_world() {
         })
         .await;
     assert!(put.is_ok(), "put where it stood: {put:?}");
+    // So does a login that replaces a session still in its world, its connection gone silent.
+    let again = login(&harness, glyph).await;
+    assert_eq!(again.world_id(), novice, "back in the world it stood in");
+    drop(back);
     // A logout is a clean end: the next login goes to the hub.
-    back.close().await;
+    again.close().await;
     harness.wait_for_sessions(0).await;
     let hub = login(&harness, glyph).await;
     assert_eq!(hub.world_kind(), Some(10), "the hub after a logout");

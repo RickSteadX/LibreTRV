@@ -1442,13 +1442,13 @@ pub(crate) struct WorldHost {
     /// Whether the Chaos Forge's weekly event is on ([`WorldHost::set_chaos_forge_event`]).
     chaos_forge_event: bool,
     /// The coin games trvd runs, `None` without the dungeon archive ([`WorldHost::set_minigames`]);
-    /// the game of each coin game world here, and the portal placed in the hub here for the current
+    /// the game of each coin game world here, and the portal placed in each hub here for the current
     /// challenge (`minigame`).
     minigames: Option<Arc<crate::world::content::Minigames>>,
     games: HashMap<WorldId, minigame::Game>,
-    minigame_portal: Option<Option<String>>,
+    minigame_portals: HashMap<WorldId, Option<String>>,
     /// The PvP match of each match world here, the cell naming the match whose lobby the hub portal
-    /// leads to, and the portal placed in the hub here for it (`pvp`).
+    /// leads to, and the portal placed in each hub here for it (`pvp`).
     matches: HashMap<WorldId, pvp::Match>,
     /// The tether groups of each world here (`tether`).
     tethers: HashMap<WorldId, tether::Tethers>,
@@ -1457,8 +1457,8 @@ pub(crate) struct WorldHost {
     /// The Public Delve Queue's sign, with `world.delves` (`delves::public`).
     delve_sign: Option<delves::public::Sign>,
     pvp_open: Arc<Mutex<Option<OpenMatch>>>,
-    pvp_portal: Option<Option<String>>,
-    /// The yearly events whose daily adventures were last shown to the players and the hub here
+    pvp_portals: HashMap<WorldId, Option<String>>,
+    /// The yearly events whose daily adventures were last shown to the players and the hubs here
     /// (`adventures`).
     events_shown: adventures::EventsShown,
     /// What the givers were last set to offer (`adventures`).
@@ -2049,13 +2049,13 @@ impl WorldHost {
             chaos_forge_event: false,
             minigames: None,
             games: HashMap::new(),
-            minigame_portal: None,
+            minigame_portals: HashMap::new(),
             matches: HashMap::new(),
             tethers: HashMap::new(),
             private_queues: HashMap::new(),
             delve_sign: None,
             pvp_open: Arc::default(),
-            pvp_portal: None,
+            pvp_portals: HashMap::new(),
             events_shown: adventures::EventsShown::default(),
             givers_told: adventures::GiversTold::default(),
             caves_read: adventures::CavesRead::default(),
@@ -2073,7 +2073,8 @@ impl WorldHost {
     }
 
     /// Loads the worlds that [`WorldHost::start`] loads: the hub, then every other world in the
-    /// store except club worlds (served on demand) and run worlds (deleted).
+    /// store except club worlds (served on demand) and the worlds that do not outlive trvd, runs
+    /// and coin games, delves and caves (deleted).
     pub(crate) fn load_all(
         &mut self,
         store: &mut Store,
@@ -2084,8 +2085,12 @@ impl WorldHost {
         let mut worlds = Vec::new();
         let mut tier_worlds = Vec::new();
         for world in store.worlds().list()? {
-            // A run or a coin game does not outlive trvd, so whatever is left of one is removed.
-            if matches!(world.kind, WorldKind::Run | WorldKind::Minigame) {
+            // None of these outlives trvd, so whatever is left of one is removed: what it is made
+            // from, or who may enter it, is in memory only.
+            if matches!(
+                world.kind,
+                WorldKind::Run | WorldKind::Minigame | WorldKind::Delve | WorldKind::GeodeCave
+            ) {
                 if let Err(error) = store.worlds().delete(Actor::server(), world.id) {
                     warn!(world = %world.id, %error, "a run's world left from before stays");
                 }
