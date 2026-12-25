@@ -36,7 +36,7 @@ One tab per area; each card is one admin method, and every call's JSON result go
 | Collections | What an account owns, granting and removing |
 | Worlds | List, create, teleport, PvP, protection, dungeons, placed objects, cornerstone import, the hourly challenge, reset and regenerate |
 | Mobs | List, spawn, despawn, kill, titans, a run of one Shadow Tower room |
-| Puppets | Add, remove and drive test players |
+| Puppets | Add, remove and drive test players; the load test ([runbook](runbooks/benchmark.md)) |
 
 The bar at the top holds the current account, world and puppet; clicking a row of a list sets them, and new cards
 start with them filled in.

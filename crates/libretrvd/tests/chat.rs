@@ -168,7 +168,7 @@ async fn admin_spawns_visible_mobs() {
          !dungeon [kit] [normal|hard|ultra], !arrival [list|drop <kit>], !pvp [on|off], \
          !protection [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
          !unstamp, !blueprints <prefix>, !pickup, !give <prefab> [count], \
-         !drop <prefab> [count]; moderation: !kick <name> [hub], \
+         !drop <prefab> [count], !bench [players] [mix|walk|fight|roam]; moderation: !kick <name> [hub], \
          !mute <name> <minutes, 0 for good> <reason>, !unmute <name>, \
          !ban <name> <minutes, 0 for good> <reason>, !unban <name>, \
          !tradeblock <name> <minutes, 0 for good> <reason>, !tradeunblock <name>, \

@@ -248,99 +248,17 @@ impl Puppets {
     ) -> Result<PuppetStatus, PuppetError> {
         let kept = spec.clone();
         let session = SessionId(SESSION_BASE + u64::from(id));
-        let entity = shared.next_entity_id();
-        // Ids for what a built player's entity embeds, as a client's own entity gets them: the
-        // others' view of the puppet names them.
-        let embedded: Vec<u64> = (0..shared.hub_entry.embedded_entities())
-            .map(|_| shared.next_entity_id())
-            .collect();
-        let account = spec.account;
-        let visible = spec.visible;
-        let shown_name = spec.name;
+        let (account, visible) = (spec.account, spec.visible);
         let (outbox, reader) = host::outbox();
-        let target = spec
-            .world
-            .or_else(|| shared.worlds.hub().map(|hub| hub.world.id));
-        let Some(target) = target else {
-            return Err(PuppetError::Refused("there is no hub".to_owned()));
-        };
-        if shared.worlds.of_account(account).is_some() {
-            return Err(PuppetError::Refused(format!(
-                "account {account} is in a world"
-            )));
-        }
-        // A club's world, or one stopped idle, is served on demand; no idle stop lands before the
-        // puppet is in (`crate::travel::end_idle_worlds`).
-        let _changing = shared.worlds.idle_lock().read().await;
-        let instance = match crate::travel::serve_named(shared, target).await {
-            Ok(Some(instance)) => instance,
-            Ok(None) => {
-                return Err(PuppetError::Refused(format!(
-                    "world {target} is not served"
-                )));
-            }
-            Err(code) => {
-                return Err(PuppetError::Refused(format!(
-                    "world {target} cannot be served again (NM_WORLD_INFO code {code}); see \
-                     trvd's log"
-                )));
-            }
-        };
-        // As a client's join: the account's seat, until its leave ran (`crate::world_threads`).
-        let Some(seat) = shared
-            .worlds
-            .seats
-            .take(account, crate::world_threads::SEAT_WAIT)
-            .await
-        else {
-            return Err(PuppetError::Refused(format!(
-                "account {account} is in a world"
-            )));
-        };
-        let world_host = instance.host.clone();
-        let joined = world_host
-            .call_world(move |store, world| {
-                let join = Join {
-                    world: target,
-                    session,
-                    account,
-                    entity: EntityId(entity),
-                    outbox,
-                    map: None,
-                    seat: Seat::Puppet { visible },
-                    embedded,
-                    shown_name,
-                    clock: None,
-                    started: None,
-                };
-                let direct = world.join(store, join).map_err(|error| error.to_string())?;
-                let position = world
-                    .registry()
-                    .instance(target)
-                    .and_then(|instance| instance.player(session))
-                    .map(|view| [view.position.x, view.position.y, view.position.z])
-                    .ok_or_else(|| "the puppet is not in its world".to_owned())?;
-                // Its maximum health, the one libretrv-world gave it at the join.
-                let max_health = world
-                    .registry()
-                    .player_health(session)
-                    .map(|health| health.max)
-                    .ok_or_else(|| "the puppet is not in its world".to_owned())?;
-                let bar = world.usable_bar(session).unwrap_or_default();
-                let ability_inbox = world.inbox(session);
-                Ok((target, direct, position, max_health, bar, ability_inbox))
-            })
-            .await
-            .map_err(|_| PuppetError::Gone)?
-            .map_err(PuppetError::Refused)?;
-        let (world, direct, position, max_health, bar, ability_inbox) = joined;
-        shared.worlds.entered(session, account, &instance);
+        let seated = seat(shared, session, spec, (outbox, None)).await?;
+        let (world, entity, position) = (seated.world, seated.entity, seated.position);
+        let max_health = seated.max_health;
         let engine = shared.engine_abilities();
         let view = Arc::new(Mutex::new(View::new(position, max_health)));
         let now = Instant::now();
         {
             let mut seen = lock(&view);
-            for message in &direct {
+            for message in &seated.direct {
                 seen.perceive(message, entity, now);
             }
         }
@@ -352,8 +270,8 @@ impl Puppets {
             account,
             visible,
             shared: Arc::clone(shared),
-            host: world_host,
-            seat: Some(seat),
+            host: seated.host,
+            seat: Some(seated.seat),
             reader,
             gate: TickGate::default(),
             view: Arc::clone(&view),
@@ -362,8 +280,8 @@ impl Puppets {
             moving: false,
             told_at: now,
             started: now,
-            bar,
-            routing: Routing::new(entity, engine, ability_inbox),
+            bar: seated.bar,
+            routing: Routing::new(entity, engine, seated.inbox),
             shown: None,
             shown_until: None,
             jumps: 0,
@@ -456,6 +374,143 @@ impl Puppets {
             .map(|handle| handle.commands.clone())
             .ok_or(PuppetError::NotFound(id))
     }
+}
+
+/// A player trvd runs itself, as its world took it in ([`seat`]).
+pub(super) struct Seated {
+    pub(super) world: WorldId,
+    pub(super) entity: u64,
+    /// Its world's thread.
+    pub(super) host: WorldHandle,
+    /// Its account's seat (`crate::world_threads`), for [`unseat`].
+    pub(super) seat: OwnedMutexGuard<()>,
+    /// What its join sends it first.
+    pub(super) direct: Vec<RawMessage>,
+    pub(super) position: [f32; 3],
+    max_health: f64,
+    /// Its ability bar ([`super::host::WorldHost::usable_bar`]).
+    pub(super) bar: Vec<(String, u64)>,
+    inbox: Option<Inbox>,
+}
+
+/// Puts the player `spec` describes into its world as `session`, what the world sends it going to
+/// `outboxes`: its world connection's, and its map-data connection's when it has one.
+pub(super) async fn seat(
+    shared: &Arc<Shared>,
+    session: SessionId,
+    spec: PuppetSpec,
+    outboxes: (host::Outbox, Option<host::Outbox>),
+) -> Result<Seated, PuppetError> {
+    let (outbox, map) = outboxes;
+    let entity = shared.next_entity_id();
+    // Ids for what a built player's entity embeds, as a client's own entity gets them: the
+    // others' view of the puppet names them.
+    let embedded: Vec<u64> = (0..shared.hub_entry.embedded_entities())
+        .map(|_| shared.next_entity_id())
+        .collect();
+    let (account, visible, shown_name) = (spec.account, spec.visible, spec.name);
+    let target = spec
+        .world
+        .or_else(|| shared.worlds.hub().map(|hub| hub.world.id));
+    let Some(target) = target else {
+        return Err(PuppetError::Refused("there is no hub".to_owned()));
+    };
+    if shared.worlds.of_account(account).is_some() {
+        return Err(PuppetError::Refused(format!(
+            "account {account} is in a world"
+        )));
+    }
+    // A club's world, or one stopped idle, is served on demand; no idle stop lands before the
+    // puppet is in (`crate::travel::end_idle_worlds`).
+    let _changing = shared.worlds.idle_lock().read().await;
+    let instance = match crate::travel::serve_named(shared, target).await {
+        Ok(Some(instance)) => instance,
+        Ok(None) => {
+            return Err(PuppetError::Refused(format!(
+                "world {target} is not served"
+            )));
+        }
+        Err(code) => {
+            return Err(PuppetError::Refused(format!(
+                "world {target} cannot be served again (NM_WORLD_INFO code {code}); see \
+                 trvd's log"
+            )));
+        }
+    };
+    // As a client's join: the account's seat, until its leave ran (`crate::world_threads`).
+    let Some(seat) = shared
+        .worlds
+        .seats
+        .take(account, crate::world_threads::SEAT_WAIT)
+        .await
+    else {
+        return Err(PuppetError::Refused(format!(
+            "account {account} is in a world"
+        )));
+    };
+    let world_host = instance.host.clone();
+    let joined = world_host
+        .call_world(move |store, world| {
+            let join = Join {
+                world: target,
+                session,
+                account,
+                entity: EntityId(entity),
+                outbox,
+                map,
+                seat: Seat::Puppet { visible },
+                embedded,
+                shown_name,
+                clock: None,
+                started: None,
+            };
+            let direct = world.join(store, join).map_err(|error| error.to_string())?;
+            let position = world
+                .registry()
+                .instance(target)
+                .and_then(|instance| instance.player(session))
+                .map(|view| [view.position.x, view.position.y, view.position.z])
+                .ok_or_else(|| "the puppet is not in its world".to_owned())?;
+            // Its maximum health, the one libretrv-world gave it at the join.
+            let max_health = world
+                .registry()
+                .player_health(session)
+                .map(|health| health.max)
+                .ok_or_else(|| "the puppet is not in its world".to_owned())?;
+            let bar = world.usable_bar(session).unwrap_or_default();
+            let ability_inbox = world.inbox(session);
+            Ok((target, direct, position, max_health, bar, ability_inbox))
+        })
+        .await
+        .map_err(|_| PuppetError::Gone)?
+        .map_err(PuppetError::Refused)?;
+    let (world, direct, position, max_health, bar, inbox) = joined;
+    shared.worlds.entered(session, account, &instance);
+    Ok(Seated {
+        world,
+        entity,
+        host: instance.host.clone(),
+        seat,
+        direct,
+        position,
+        max_health,
+        bar,
+        inbox,
+    })
+}
+
+/// Takes the player `session` of `account` out of its world on `host`'s thread. Its account's seat
+/// goes back once the leave ran, even if the caller stops waiting.
+pub(super) async fn unseat(
+    shared: &Arc<Shared>,
+    host: &WorldHandle,
+    (session, account): (SessionId, AccountId),
+    seat: Option<OwnedMutexGuard<()>>,
+) {
+    shared.worlds.left(session);
+    let store_thread = WorldHandle::from(shared.store.clone());
+    let leave = crate::world_threads::leave_job(store_thread, session, account, seat);
+    let _ = host.call_world(leave).await;
 }
 
 fn report(
@@ -958,7 +1013,7 @@ fn nanos_now() -> u64 {
 }
 
 /// The basic attack of `bar`: the first ability whose path names one, else the first.
-fn basic_attack(bar: &[(String, u64)]) -> Option<u64> {
+pub(super) fn basic_attack(bar: &[(String, u64)]) -> Option<u64> {
     bar.iter()
         .find(|(path, _)| path.contains("basic"))
         .or(bar.first())
@@ -1436,13 +1491,8 @@ impl Puppet {
     }
 
     async fn leave(&mut self) {
-        let session = self.session;
-        self.shared.worlds.left(session);
-        // The seat goes back once the leave ran, even if this task stops waiting.
-        let seat = self.seat.take();
-        let store_thread = WorldHandle::from(self.shared.store.clone());
-        let leave = crate::world_threads::leave_job(store_thread, session, self.account, seat);
-        let _ = self.host.call_world(leave).await;
+        let who = (self.session, self.account);
+        unseat(&self.shared, &self.host, who, self.seat.take()).await;
         lock(&self.view).mode = "gone";
     }
 

@@ -518,10 +518,11 @@ impl Accounts<'_> {
         Ok(account)
     }
 
-    /// Every account, ordered by local id.
+    /// Every account but the load test's ([`Store::bench_accounts`]), ordered by local id.
     pub fn list(&self) -> Result<Vec<Account>> {
         let mut stmt = self.store.conn.prepare(&format!(
-            "SELECT {ACCOUNT_COLUMNS} FROM accounts ORDER BY id"
+            "SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE glyph_account_id NOT LIKE 'bench:%'
+             ORDER BY id"
         ))?;
         Ok(stmt
             .query_map([], account_from_row)?

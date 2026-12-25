@@ -2019,6 +2019,15 @@ impl Backend {
                 .await;
                 to_result(&report)
             }
+            Request::BenchSet(params) => self.set_bench(actor, params).await,
+            Request::BenchShow(params) => to_result(&self.shared.bench.show(params.seconds).await),
+            Request::BenchStop => {
+                let last = self.shared.bench.stop().await;
+                if last.world.is_some() {
+                    self.audit_bench(actor, "bench.stop", &last).await;
+                }
+                to_result(&last)
+            }
             Request::InventoryGrant(params) => {
                 let id = self.account_id(params.account).await?;
                 let stack = ItemStack::new(params.prefab.as_str(), params.count);
@@ -3208,6 +3217,53 @@ impl Backend {
         self.audit_puppet(actor, "puppet.add", report.id, puppet_audit_note(&report))
             .await;
         to_result(&report)
+    }
+
+    /// `bench.set` ([`crate::world::bench`]).
+    async fn set_bench(
+        &self,
+        actor: Actor,
+        params: libretrv_admin::BenchSetParams,
+    ) -> Result<Value, AdminError> {
+        let world = match params.world {
+            Some(world) => Some(
+                self.store(move |store| Ok(resolve_world(store, &world)?.id))
+                    .await?,
+            ),
+            None => None,
+        };
+        let ask = crate::world::bench::Ask {
+            players: params.players,
+            world,
+            activity: params.activity,
+            hidden: params.hidden,
+            minutes: params.minutes,
+        };
+        let status = self.shared.bench.set(&self.shared, ask).await;
+        let status = status.map_err(AdminError::invalid_state)?;
+        self.audit_bench(actor, "bench.set", &status).await;
+        to_result(&status)
+    }
+
+    /// Writes the audit row of a change to the load test, after it, as [`Backend::audit_puppet`].
+    async fn audit_bench(
+        &self,
+        actor: Actor,
+        action: &'static str,
+        status: &libretrv_admin::BenchStatus,
+    ) {
+        let target = format!("world:{}", status.world.map_or(0, |world| world.0));
+        let note = format!("players:{} {}", status.wanted, status.activity);
+        let written = self
+            .store(move |store| Ok(audit(store, actor, action, &target, &note)?))
+            .await;
+        if let Err(error) = written {
+            error!(
+                action,
+                code = error.code,
+                "the audit row of a load test could not be written"
+            );
+        }
     }
 
     /// Writes the audit row of a change to puppet `puppet`, after the change: a puppet lives in

@@ -1,7 +1,7 @@
 //! Whole-account operations (`crate::operations`, `crate::ledger`): the item ledger, a restore,
 //! an export and an erasure.
 
-use libretrv_store::{Currency, ERASE_ACTION, ItemRow, RESTORE_ACTION};
+use libretrv_store::{Currency, ERASE_ACTION, ItemRow, RESTORE_ACTION, Store};
 
 use crate::common::*;
 
@@ -78,4 +78,35 @@ fn trace_restore_export_erase() {
     assert_eq!(tables, ["wallet_ledger.account_id"]);
     assert_eq!(store.profile().canonical_json(other).unwrap(), other_before);
     assert_eq!(audit_rows(&mut store).last().unwrap().action, ERASE_ACTION);
+}
+
+/// The load test's accounts are the same from one test to the next, in no list, and hold nothing
+/// once wiped.
+#[test]
+fn bench_accounts_come_back_empty() {
+    let (mut store, account) = store_with_account();
+    let first = store.bench_accounts(3).unwrap();
+    assert_eq!(store.accounts().list().unwrap().len(), 1);
+    let allowed = |store: &mut Store| store.accounts().get(first[1]).unwrap().unwrap().allowed;
+    assert!(allowed(&mut store));
+    let empty = store.profile().canonical_json(first[1]).unwrap();
+    store
+        .profile()
+        .grant_class_local(first[1], "knight")
+        .unwrap();
+    store
+        .items()
+        .write(first[1], &[bag(1, "item/a", 5)], &[])
+        .unwrap();
+    store
+        .wallets()
+        .grant(admin(), first[1], Currency::Cubits, 100)
+        .unwrap();
+    let before = store.profile().canonical_json(account).unwrap();
+    assert_eq!(store.wipe_bench_accounts().unwrap(), 1);
+    assert!(!allowed(&mut store));
+    assert_eq!(store.profile().canonical_json(first[1]).unwrap(), empty);
+    assert_eq!(store.profile().canonical_json(account).unwrap(), before);
+    let second = store.bench_accounts(4).unwrap();
+    assert_eq!(second[..3], first);
 }

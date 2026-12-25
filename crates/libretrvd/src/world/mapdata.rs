@@ -236,7 +236,10 @@ const SHARED_FRAME_BYTES: usize = 256 * 1024;
 /// They are joined into as few wire frames as [`SHARED_FRAME_BYTES`] allows, in order. A batch of
 /// streamed columns goes as one frame, as the official server sent 12 to 25 columns a frame (step
 /// 5).
-fn ready_frames(first: Vec<RawMessage>, inbox: Option<&mut OutboxReader>) -> Vec<Vec<RawMessage>> {
+pub(super) fn ready_frames(
+    first: Vec<RawMessage>,
+    inbox: Option<&mut OutboxReader>,
+) -> Vec<Vec<RawMessage>> {
     let bytes = |frame: &[RawMessage]| frame.iter().map(RawMessage::encoded_len).sum::<usize>();
     let mut size = bytes(&first);
     let mut joined = vec![first];

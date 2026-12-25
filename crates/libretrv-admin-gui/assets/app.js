@@ -787,6 +787,12 @@ const TABS = {
     card({ title: 'Chat', method: 'puppet.act', note: 'A chat line to the real players of its world. The log does not show it.', fields: [puppet(),
       { name: 'text', label: 'line' }, { name: 'channel', type: 'select', options: 'chat_channels' }],
     build: (v) => ({ puppet: v.puppet, action: { kind: 'say', text: v.text, channel: v.channel } }) }),
+    card({ title: 'Load test', method: 'bench.set', note: 'Fills a world with players trvd plays itself, to see how many it bears. Again without a world changes how many; 0 stops it.', fields: [
+      { name: 'players', type: 'int', value: 16, placeholder: `0 to ${META.limits.bench_players_max}` }, world({ optional: true }),
+      { name: 'activity', type: 'select', options: 'bench_activities', optional: true }, { name: 'hidden', label: 'hidden from players', type: 'bool' },
+      { name: 'minutes', type: 'int', optional: true, placeholder: '30' }] }),
+    card({ title: 'Load test: how it goes', method: 'bench.show', fields: [{ name: 'seconds', type: 'int', optional: true, placeholder: '10' }] }),
+    card({ title: 'Load test: stop', method: 'bench.stop' }),
   ],
 };
 

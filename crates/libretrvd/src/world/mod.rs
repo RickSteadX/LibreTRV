@@ -2,6 +2,7 @@
 //! at `world.port_base` plus its slot (slots follow world ids, from 0).
 
 pub(crate) mod actions;
+pub(crate) mod bench;
 pub(crate) mod build;
 pub mod classes;
 pub mod columns;

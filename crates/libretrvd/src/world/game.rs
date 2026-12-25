@@ -519,7 +519,7 @@ const FRAMES_PER_WRITE: usize = 16;
 const WRITE_GAP: Duration = Duration::from_millis(10);
 
 /// The next frame of the world host's outbox, from `after` on ([`WRITE_GAP`]).
-async fn next_frame(
+pub(super) async fn next_frame(
     inbox: &mut host::OutboxReader,
     after: Option<Instant>,
 ) -> Option<Vec<RawMessage>> {
@@ -550,7 +550,7 @@ async fn send_waiting(
 /// long the socket took them ([`host::OutboxReader::wrote`]). Movement relays that follow one
 /// another share a frame; any other frame stays as the host made it. `after` is when the next write
 /// may go: `None`, at once, where more waits than one takes or the socket is slow.
-async fn send_outbox(
+pub(super) async fn send_outbox(
     conn: &mut Conn,
     inbox: &mut host::OutboxReader,
     first: Vec<RawMessage>,

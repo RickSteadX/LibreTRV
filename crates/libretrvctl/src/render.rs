@@ -3,7 +3,6 @@
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
-use libretrv_admin::ListingStateName;
 use libretrv_admin::results::{
     AccountSummary, ApplyReport, AuditEntry, ClassProgress, ClassProgressReport, ClubReport,
     ClubSummary, CollectionListReport, CollectionReport, CornerstoneImported, DungeonList,
@@ -17,6 +16,7 @@ use libretrv_admin::results::{
 use libretrv_admin::results::{
     DetachedClub, GearRestatReport, ListingCancelled, ListingReport, PurgedClub, TradePostReport,
 };
+use libretrv_admin::{BenchStatus, ListingStateName};
 
 /// Message names `puppet status` lists, most received first.
 const TOP_RECEIVED: usize = 15;
@@ -1436,6 +1436,96 @@ fn point([x, y, z]: [f32; 3]) -> String {
 
 fn percent(value: Option<f32>) -> String {
     value.map_or_else(|| "-".to_owned(), |value| format!("{value:.1}%"))
+}
+
+/// `bench set`, `bench show`, `bench stop`: the test and how its world bore it lately.
+pub(crate) fn bench(out: &mut dyn Write, bench: &BenchStatus) -> io::Result<()> {
+    let Some(world) = &bench.world_name else {
+        return writeln!(out, "no load test runs");
+    };
+    let world = clean(world);
+    if bench.wanted == 0 {
+        writeln!(out, "the load test in {world} is over")?;
+    } else {
+        writeln!(
+            out,
+            "load test in {world}: {} of {} players in, {}{}; {} left",
+            bench.players,
+            bench.wanted,
+            bench.activity,
+            if bench.hidden { ", hidden" } else { "" },
+            duration(bench.seconds_left)
+        )?;
+    }
+    if let Some(trouble) = &bench.trouble {
+        writeln!(out, "no more can enter: {}", clean(trouble))?;
+    }
+    if bench.window.is_none() {
+        return Ok(());
+    }
+    bench_header(out)?;
+    bench_row(out, bench)
+}
+
+/// The columns of [`bench_row`]: their titles and widths. A `bench run` prints each row as its step
+/// ends, so the widths are fixed.
+const BENCH_COLUMNS: [(&str, usize); 11] = [
+    ("PLAYERS", 7),
+    ("VERDICT", 10),
+    ("TRVD CPU", 8),
+    ("WORLD", 6),
+    ("THINK P99", 9),
+    ("LATE", 6),
+    ("MOVES P50/P99", 13),
+    ("SENT", 9),
+    ("CHUNKS/S", 8),
+    ("MOBS", 9),
+    ("MEMORY", 7),
+];
+
+pub(crate) fn bench_header(out: &mut dyn Write) -> io::Result<()> {
+    bench_cells(out, &BENCH_COLUMNS.map(|(title, _)| title.to_owned()))
+}
+
+/// One head count and how the world bore it: trvd's processor time in percent of a core, the
+/// world's own thread, its thinks, the time a move takes to another player.
+pub(crate) fn bench_row(out: &mut dyn Write, bench: &BenchStatus) -> io::Result<()> {
+    let players = bench.players.to_string();
+    let Some(window) = &bench.window else {
+        return writeln!(out, "{players:>7}  nothing measured yet");
+    };
+    let ms = |ms: Option<f64>| ms.map_or("-".to_owned(), |ms| format!("{ms:.0}"));
+    bench_cells(
+        out,
+        &[
+            players,
+            window.verdict.to_string(),
+            format!("{:.0} %", window.cpu_percent),
+            format!("{:.0} %", window.world_thread_percent),
+            format!("{:.1} ms", window.think_p99_ms),
+            format!("{:.1} %", window.late_percent),
+            format!("{}/{} ms", ms(window.relay_p50_ms), ms(window.relay_p99_ms)),
+            format!("{:.0} kB/s", window.sent_kb_s),
+            format!("{:.0}", window.columns_s),
+            format!("{}/{}", window.mobs_awake, window.mobs),
+            format!("{} MB", window.memory_mb),
+        ],
+    )?;
+    if window.dropped > 0 {
+        writeln!(
+            out,
+            "         {} moves, messages or connections lost",
+            window.dropped
+        )?;
+    }
+    Ok(())
+}
+
+fn bench_cells(out: &mut dyn Write, cells: &[String; 11]) -> io::Result<()> {
+    let line: Vec<String> = (cells.iter().zip(BENCH_COLUMNS))
+        .map(|(cell, (_, width))| format!("{cell:>width$}"))
+        .collect();
+    writeln!(out, "{}", line.join("  "))
 }
 
 /// The nearest entities a puppet's report lists: an adventure world shows it some thousand.

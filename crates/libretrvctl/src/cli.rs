@@ -17,6 +17,7 @@ use libretrv_admin::{
     PuppetAction, StatGiven, StyleName, TelemetryWindow, TowerDifficulty, WALLET_GRANT_MAX,
     WorldKind, WorldName, WorldRef, XP_GRANT_MAX, parse_rarity,
 };
+use libretrv_admin::{BENCH_MINUTES_MAX, BENCH_PLAYERS_MAX, BENCH_SECONDS_MAX, BenchActivity};
 
 /// The help's word on ITEM, for the top level and each command that takes an item.
 macro_rules! item_help {
@@ -158,6 +159,9 @@ pub enum Command {
     /// Run puppets: players trvd runs itself, for tests (in memory only).
     #[command(subcommand)]
     Puppet(PuppetCommand),
+    /// Load-test a world of the running trvd with players trvd plays itself: how many it bears.
+    #[command(subcommand)]
+    Bench(BenchCommand),
     /// Give, take and list a player's items (a player in a world sees a change at once).
     #[command(subcommand)]
     Item(ItemCommand),
@@ -1932,6 +1936,74 @@ impl From<KindArg> for WorldKind {
             KindArg::Adventure => Self::Adventure,
         }
     }
+}
+
+/// `bench` verbs.
+#[derive(Debug, Subcommand)]
+pub enum BenchCommand {
+    /// Step through head counts and print how the world bears each, then take the players out
+    /// (Ctrl-C does too).
+    Run {
+        /// World id or name.
+        world: WorldRef,
+        /// The head counts, in turn.
+        #[arg(
+            long,
+            value_delimiter = ',',
+            value_name = "N,N,...",
+            default_value = "8,16,32,64",
+            value_parser = clap::value_parser!(u32).range(1..=i64::from(BENCH_PLAYERS_MAX))
+        )]
+        players: Vec<u32>,
+        /// Seconds measured at each.
+        #[arg(
+            long,
+            value_name = "SECS",
+            default_value_t = 20,
+            value_parser = clap::value_parser!(u32).range(1..=i64::from(BENCH_SECONDS_MAX))
+        )]
+        hold: u32,
+        #[command(flatten)]
+        crowd: CrowdArgs,
+    },
+    /// Put that many players into a world, or change how many there are.
+    Set {
+        /// How many, 0 to stop.
+        #[arg(value_parser = clap::value_parser!(u32).range(0..=i64::from(BENCH_PLAYERS_MAX)))]
+        players: u32,
+        /// World id or name, to start a test.
+        #[arg(long)]
+        world: Option<WorldRef>,
+        /// Minutes until they leave by themselves (30 when a test starts).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(BENCH_MINUTES_MAX)))]
+        minutes: Option<u32>,
+        #[command(flatten)]
+        crowd: CrowdArgs,
+    },
+    /// Show the test's players and how the world bore them lately.
+    Show {
+        /// The last seconds to measure.
+        #[arg(
+            long,
+            value_name = "SECS",
+            value_parser = clap::value_parser!(u32).range(1..=i64::from(BENCH_SECONDS_MAX))
+        )]
+        seconds: Option<u32>,
+    },
+    /// Take the players out.
+    Stop,
+}
+
+/// What a test's players do and who sees them, chosen when it starts.
+#[derive(Debug, Clone, clap::Args)]
+pub struct CrowdArgs {
+    /// mix (half fight, a quarter walk, a quarter roam), walk (about the spawn, in sight of one
+    /// another), fight, or roam (ride far out, each its own way).
+    #[arg(long = "do", value_name = "WHAT", value_parser = quiet::<BenchActivity>())]
+    pub activity: Option<BenchActivity>,
+    /// Keep them from the real players' sight.
+    #[arg(long)]
+    pub hidden: bool,
 }
 
 /// `puppet` verbs.

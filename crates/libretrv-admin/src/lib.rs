@@ -3,6 +3,7 @@
 #![warn(missing_docs)]
 
 pub mod access;
+pub mod bench;
 pub mod client;
 pub mod grants;
 pub mod http;
@@ -14,6 +15,10 @@ pub mod types;
 pub mod wire;
 
 pub use access::{Access, AccessPolicy, MODERATOR_METHODS, Role};
+pub use bench::{
+    BENCH_MINUTES_MAX, BENCH_PLAYERS_MAX, BENCH_SECONDS_MAX, BenchActivity, BenchSetParams,
+    BenchShowParams, BenchStatus, BenchVerdict, BenchWindow,
+};
 pub use client::{AdminClient, ClientError};
 pub use grants::{
     GearType, GemAbility, GemElement, GemShorthand, GemSize, MAX_GEM_ABILITY_CHARS, RARITY_NAMES,

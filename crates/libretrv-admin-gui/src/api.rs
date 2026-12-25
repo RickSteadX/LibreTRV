@@ -9,6 +9,7 @@ use libretrv_admin::{
     PUPPET_ATTACK_MAX_SECONDS, PUPPET_ATTACK_MIN_SECONDS, PUPPET_SPAWN_MAX, PUPPET_WANDER_MAX,
     RARITY_MAX, RARITY_NAMES, Request, StatName, WORLD_TIER_MAX, XP_GRANT_MAX,
 };
+use libretrv_admin::{BENCH_PLAYERS_MAX, BenchActivity};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -133,7 +134,9 @@ pub fn meta() -> Value {
             "spawn", "despawn", "titan", "say", "jump", "emote", "class", "wander", "equip",
             "world", "style", "unstyle", "costume", "uncostume", "choose", "unchoose",
         ],
+        "bench_activities": BenchActivity::ALL.map(BenchActivity::name),
         "limits": {
+            "bench_players_max": BENCH_PLAYERS_MAX,
             "grant_max": GRANT_MAX,
             "rarity_max": RARITY_MAX,
             "gear_level_max": GEAR_LEVEL_MAX,

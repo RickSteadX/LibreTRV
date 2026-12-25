@@ -107,7 +107,7 @@ pub const PVP_KILLS_MAX: u32 = 500;
 pub const PVP_MINUTES_MAX: u32 = 60;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 145] = [
+pub const METHODS: [&str; 148] = [
     "status",
     "server.metrics",
     "server.net",
@@ -144,6 +144,9 @@ pub const METHODS: [&str; 145] = [
     "puppet.status",
     "puppet.act",
     "puppet.remove",
+    "bench.set",
+    "bench.show",
+    "bench.stop",
     "inventory.grant",
     "inventory.remove",
     "inventory.list",
@@ -256,7 +259,7 @@ pub const METHODS: [&str; 145] = [
 ];
 
 /// Methods without parameters: `params` may be absent, `null` or `{}`.
-const PARAMLESS: [&str; 20] = [
+const PARAMLESS: [&str; 21] = [
     "status",
     "auth.status",
     "invite.list",
@@ -270,6 +273,7 @@ const PARAMLESS: [&str; 20] = [
     "account.pending",
     "world.list",
     "puppet.list",
+    "bench.stop",
     "challenge.show",
     "challenge.stop",
     "pvp.show",
@@ -437,6 +441,19 @@ pub enum Request {
     /// [`PuppetStatus`](crate::results::PuppetStatus) as it was last.
     #[serde(rename = "puppet.remove")]
     PuppetRemove(PuppetParams),
+    /// `bench.set`: put a crowd of players trvd runs itself into one world to see what it bears, or
+    /// change how many they are; returns [`BenchStatus`](crate::bench::BenchStatus) at once, while
+    /// they come or go. They play accounts of their own, wiped when the test stops.
+    #[serde(rename = "bench.set")]
+    BenchSet(crate::bench::BenchSetParams),
+    /// `bench.show`: the test's players and what the world and trvd did over its last seconds;
+    /// returns [`BenchStatus`](crate::bench::BenchStatus).
+    #[serde(rename = "bench.show")]
+    BenchShow(crate::bench::BenchShowParams),
+    /// `bench.stop`: end the test once its players left; returns its last
+    /// [`BenchStatus`](crate::bench::BenchStatus).
+    #[serde(rename = "bench.stop")]
+    BenchStop,
     /// `inventory.grant`: give an account's player `count` of the item `prefab`, into the
     /// container its category names and onto a stack of it first. It gives all of it or nothing.
     /// A player in a world sees it at once, and an account in no world finds it at its next
@@ -2834,6 +2851,9 @@ impl Request {
             Self::PuppetStatus(_) => "puppet.status",
             Self::PuppetAct(_) => "puppet.act",
             Self::PuppetRemove(_) => "puppet.remove",
+            Self::BenchSet(_) => "bench.set",
+            Self::BenchShow(_) => "bench.show",
+            Self::BenchStop => "bench.stop",
             Self::InventoryGrant(_) => "inventory.grant",
             Self::InventoryRemove(_) => "inventory.remove",
             Self::InventoryList(_) => "inventory.list",
@@ -2971,6 +2991,7 @@ impl Request {
             | Self::WorldDungeons(_)
             | Self::PuppetList
             | Self::PuppetStatus(_)
+            | Self::BenchShow(_)
             | Self::InventoryList(_)
             | Self::CollectionList(_)
             | Self::ItemSearch(_)
@@ -3023,6 +3044,8 @@ impl Request {
             | Self::PuppetAdd(_)
             | Self::PuppetAct(_)
             | Self::PuppetRemove(_)
+            | Self::BenchSet(_)
+            | Self::BenchStop
             | Self::InventoryGrant(_)
             | Self::InventoryRemove(_)
             | Self::GearGrant(_)
@@ -3226,6 +3249,8 @@ impl Request {
                 "account.delete requires \"confirm\": true",
             )),
             Self::EconomyFlow(params) => params.check(),
+            Self::BenchSet(params) => params.check(),
+            Self::BenchShow(params) => params.check(),
             Self::TradeHistory(params) => params.check(),
             Self::ClaimsGrantAll(params) => params.check(),
             Self::RedeemCreate(params) => params.check(),
@@ -3891,6 +3916,22 @@ mod tests {
                 Request::PuppetRemove(PuppetParams { puppet: 2 }),
                 json!({"method": "puppet.remove", "params": {"puppet": 2}}),
             ),
+            (
+                Request::BenchSet(crate::bench::BenchSetParams {
+                    players: 64,
+                    world: Some(WorldRef::Id(WorldId(2))),
+                    activity: Some(crate::bench::BenchActivity::Fight),
+                    hidden: true,
+                    minutes: Some(5),
+                }),
+                json!({"method": "bench.set", "params": {"players": 64, "world": 2,
+                       "activity": "fight", "hidden": true, "minutes": 5}}),
+            ),
+            (
+                Request::BenchShow(crate::bench::BenchShowParams { seconds: Some(20) }),
+                json!({"method": "bench.show", "params": {"seconds": 20}}),
+            ),
+            (Request::BenchStop, json!({"method": "bench.stop"})),
             (
                 Request::InventoryGrant(InventoryGrantParams {
                     account: AccountRef::Id(AccountId(3)),
@@ -4778,6 +4819,8 @@ mod tests {
             "adventures.complete",
             "goldenthread.set",
             "goldenthread.reset",
+            "bench.set",
+            "bench.stop",
             "boards.clear",
             "daily.set",
             "tome.set",

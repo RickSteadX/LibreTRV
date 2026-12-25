@@ -24,6 +24,8 @@ use crate::shop::{self, Currency, Wallet};
 pub const RESTORE_ACTION: &str = "account.restore";
 /// The audit action of [`Store::erase_account`].
 pub const ERASE_ACTION: &str = "account.delete";
+/// The reason in the ledger where [`Store::wipe_bench_accounts`] closes a balance.
+const BENCH_ACTION: &str = "bench";
 /// The audit action of [`crate::Claims::add_to_many`].
 pub const GIFT_ALL_ACTION: &str = "claims.grant_all";
 
@@ -115,7 +117,99 @@ fn rows_of(conn: &Connection, table: &str, column: &str, account: AccountId) -> 
     Ok(out)
 }
 
+/// Empties or deletes, in `tx`, every row naming `account` in `columns` ([`account_columns`]) but
+/// those kept ([`KEPT`]).
+fn wipe(
+    tx: &Connection,
+    columns: &[(String, String, bool)],
+    account: AccountId,
+) -> Result<EraseReport> {
+    tx.pragma_update(None, "defer_foreign_keys", "ON")?;
+    let mut report = EraseReport::default();
+    let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    // Emptied first, so that a table with both kinds of column keeps the row it empties.
+    for (table, column, nullable) in columns {
+        let kept = KEPT.contains(&table.as_str()) || table.starts_with("club_");
+        let sql = format!("{column} = ?1");
+        if kept {
+            let n: i64 = tx.query_row(
+                &format!("SELECT count(*) FROM {table} WHERE {sql}"),
+                [account],
+                |row| row.get(0),
+            )?;
+            report.kept += u64::try_from(n).unwrap_or_default();
+        } else if *nullable && (table.as_str(), column.as_str()) != SETUP_CODE_ACCOUNT {
+            let n = tx.execute(
+                &format!("UPDATE {table} SET {column} = NULL WHERE {sql}"),
+                [account],
+            )?;
+            report.emptied += count(n);
+        }
+    }
+    for (table, column, nullable) in columns {
+        let kept = KEPT.contains(&table.as_str()) || table.starts_with("club_");
+        let setup = (table.as_str(), column.as_str()) == SETUP_CODE_ACCOUNT;
+        if !kept && (!nullable || setup) {
+            let n = tx.execute(
+                &format!("DELETE FROM {table} WHERE {column} = ?1"),
+                [account],
+            )?;
+            report.deleted += count(n);
+        }
+    }
+    Ok(report)
+}
+
 impl Store {
+    /// The first `count` accounts of the load test (`bench.set`), made where they are missing and
+    /// allowed into worlds until [`Store::wipe_bench_accounts`]. No login names one, as theirs are no
+    /// Glyph ids, and no list of accounts shows them. Their ids stay theirs from one test to the
+    /// next, so that no player's account ever gets an id a test used.
+    pub fn bench_accounts(&mut self, count: u32) -> Result<Vec<AccountId>> {
+        let tx = self.conn.transaction()?;
+        let mut accounts = Vec::new();
+        for n in 1..=count {
+            let name = format!("bench:{n}");
+            tx.execute(
+                "INSERT INTO accounts (glyph_account_id, display_name, allowed, created_at)
+                 VALUES (?1, ?2, 1, ?3) ON CONFLICT (glyph_account_id) DO UPDATE SET allowed = 1",
+                params![name, format!("Bench {n}"), crate::ts::Ts(crate::ts::now())],
+            )?;
+            accounts.push(tx.query_row(
+                "SELECT id FROM accounts WHERE glyph_account_id = ?1",
+                [name],
+                |row| Ok(AccountId(row.get(0)?)),
+            )?);
+        }
+        tx.commit()?;
+        Ok(accounts)
+    }
+
+    /// Deletes all that the load test's accounts still allowed in got, their balances closed in the ledger as an
+    /// erased account's. Returns how many of them had any.
+    pub fn wipe_bench_accounts(&mut self) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let accounts: Vec<AccountId> = tx
+            .prepare(
+                "SELECT id FROM accounts WHERE glyph_account_id LIKE 'bench:%' AND allowed = 1",
+            )?
+            .query_map([], |row| Ok(AccountId(row.get(0)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let columns = account_columns(&tx)?;
+        let mut wiped = 0;
+        for account in accounts {
+            shop::close(&tx, account, BENCH_ACTION)?;
+            let report = wipe(&tx, &columns, account)?;
+            wiped += usize::from(report.deleted > 0);
+        }
+        tx.execute(
+            "UPDATE accounts SET allowed = 0 WHERE glyph_account_id LIKE 'bench:%'",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(wiped)
+    }
+
     /// Everything the store holds of `account`, as JSON: its account (the Glyph id masked) and,
     /// by `table.column`, every row naming it, but login tickets, codes and password hashes; a
     /// blob past 1 KiB as its length and SHA-256.
@@ -156,41 +250,8 @@ impl Store {
     pub fn erase_account(&mut self, actor: Actor, account: AccountId) -> Result<EraseReport> {
         let tx = self.conn.transaction()?;
         accounts::ensure_exists(&tx, account)?;
-        tx.pragma_update(None, "defer_foreign_keys", "ON")?;
         shop::close(&tx, account, ERASE_ACTION)?;
-        let mut report = EraseReport::default();
-        let columns = account_columns(&tx)?;
-        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
-        // Emptied first, so that a table with both kinds of column keeps the row it empties.
-        for (table, column, nullable) in &columns {
-            let kept = KEPT.contains(&table.as_str()) || table.starts_with("club_");
-            let sql = format!("{column} = ?1");
-            if kept {
-                let n: i64 = tx.query_row(
-                    &format!("SELECT count(*) FROM {table} WHERE {sql}"),
-                    [account],
-                    |row| row.get(0),
-                )?;
-                report.kept += u64::try_from(n).unwrap_or_default();
-            } else if *nullable && (table.as_str(), column.as_str()) != SETUP_CODE_ACCOUNT {
-                let n = tx.execute(
-                    &format!("UPDATE {table} SET {column} = NULL WHERE {sql}"),
-                    [account],
-                )?;
-                report.emptied += count(n);
-            }
-        }
-        for (table, column, nullable) in &columns {
-            let kept = KEPT.contains(&table.as_str()) || table.starts_with("club_");
-            let setup = (table.as_str(), column.as_str()) == SETUP_CODE_ACCOUNT;
-            if !kept && (!nullable || setup) {
-                let n = tx.execute(
-                    &format!("DELETE FROM {table} WHERE {column} = ?1"),
-                    [account],
-                )?;
-                report.deleted += count(n);
-            }
-        }
+        let report = wipe(&tx, &account_columns(&tx)?, account)?;
         tx.execute(
             "UPDATE accounts SET glyph_account_id = 'erased:' || id, display_name = NULL,
                  allowed = 0, last_login = NULL, rename_due = 0 WHERE id = ?1",

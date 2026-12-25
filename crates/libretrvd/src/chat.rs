@@ -3,6 +3,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, LazyLock};
 
+use libretrv_admin::{BenchActivity, BenchStatus};
 use libretrv_admin::{PrefabPath, TowerDifficulty};
 use libretrv_codec::RawMessage;
 use libretrv_content::kiwi::Cell;
@@ -40,6 +41,8 @@ pub(crate) const MAX_BLUEPRINT_NAME: usize = 80;
 /// Most names one `!blueprints` lists.
 pub(crate) const MAX_LISTED: usize = 10;
 
+const BENCH_USAGE: &str =
+    "Usage: !bench [players 0-256] [mix|walk|fight|roam]; 0 stops it, nothing shows how it goes.";
 const SPAWN_USAGE: &str = "Usage: !spawn <name> [count 1-5]; !help lists the names.";
 
 /// `!titan`'s usage, its floors shadow_tower.yaml's.
@@ -173,6 +176,11 @@ pub(crate) enum Command {
         prefab: PrefabPath,
         count: u32,
     },
+    /// `!bench`: a load test of the admin's world with that many players, or how it goes.
+    Bench {
+        players: Option<u32>,
+        activity: Option<BenchActivity>,
+    },
     /// `!drop`: `count` of the item `prefab` dropped as loot for the admin's player.
     Drop {
         prefab: PrefabPath,
@@ -200,6 +208,7 @@ impl Command {
             Self::Blueprints { .. } => "blueprints",
             Self::Give { .. } => "give",
             Self::Drop { .. } => "drop",
+            Self::Bench { .. } => "bench",
         }
     }
 }
@@ -272,6 +281,8 @@ fn parse(text: &str, data: &Data) -> Option<Result<Command, CommandError>> {
         parse_dungeon(&args)
     } else if is("arrival") {
         parse_arrival(&args)
+    } else if is("bench") {
+        parse_bench(&args)
     } else if is("pvp") {
         parse_switch(&args, Command::Pvp, "pvp", PVP_USAGE)
     } else if is("protection") {
@@ -370,6 +381,28 @@ fn parse_blueprints(args: &[&str]) -> Result<Command, CommandError> {
             usage: BLUEPRINTS_USAGE,
         }),
     }
+}
+
+/// `!bench [players] [activity]`.
+fn parse_bench(args: &[&str]) -> Result<Command, CommandError> {
+    let usage = || CommandError::Usage {
+        command: "bench",
+        usage: BENCH_USAGE,
+    };
+    let (players, activity) = match args {
+        [] => (None, None),
+        [players] => (Some(players), None),
+        [players, activity] => (Some(players), Some(activity)),
+        _ => return Err(usage()),
+    };
+    let players = players.map(|players| players.parse::<u32>());
+    let players = players.transpose().map_err(|_| usage())?;
+    if players.is_some_and(|players| players > libretrv_admin::BENCH_PLAYERS_MAX) {
+        return Err(usage());
+    }
+    let activity = activity.map(|activity| activity.parse());
+    let activity = activity.transpose().map_err(|_| usage())?;
+    Ok(Command::Bench { players, activity })
 }
 
 /// `!pvp [on|off]`, `!protection [on|off]`: a switch, reported or set.
@@ -527,7 +560,7 @@ fn help_text(data: &Data) -> String {
          !dungeon [kit] [normal|hard|ultra], !arrival [list|drop <kit>], !pvp [on|off], \
          !protection [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
          !unstamp, !blueprints <prefix>, !pickup, !give <prefab> [count], \
-         !drop <prefab> [count]; moderation: {}, {}. {}",
+         !drop <prefab> [count], !bench [players] [mix|walk|fight|roam]; moderation: {}, {}. {}",
         max_spawn_count(data),
         TowerData::builtin().floors.len(),
         crate::chat_moderation::USAGE,
@@ -584,6 +617,7 @@ async fn run(shared: &Arc<Shared>, account: AccountId, command: Command) -> Repl
         Command::Blueprints { prefix } => list_blueprints(shared, prefix).await,
         Command::Give { prefab, count } => give(shared, account, prefab, count).await,
         Command::Drop { prefab, count } => drop_loot(shared, account, prefab, count).await,
+        Command::Bench { players, activity } => bench(shared, account, players, activity).await,
         Command::Despawn => {
             let removed = shared
                 .host_of(account)
@@ -612,6 +646,63 @@ pub(crate) async fn run_line(shared: &Arc<Shared>, account: AccountId, line: &st
         Some(Ok(command)) => run(shared, account, command).await,
     };
     reply.text
+}
+
+/// `!bench`: a load test of the admin's world ([`crate::world::bench`]), or of the one it runs in
+/// already.
+async fn bench(
+    shared: &Arc<Shared>,
+    account: AccountId,
+    players: Option<u32>,
+    activity: Option<BenchActivity>,
+) -> Reply {
+    let Some(players) = players else {
+        return Reply::new("reported", bench_text(&shared.bench.show(None).await));
+    };
+    let running = shared.bench.show(None).await.world.is_some();
+    let here = shared.worlds.of_account(account);
+    let world = here.map(|(_, instance)| instance.world.id);
+    if world.is_none() && !running && players > 0 {
+        return Reply::new("not in a world", NOT_IN_WORLD);
+    }
+    let ask = crate::world::bench::Ask {
+        players,
+        world: world.filter(|_| !running),
+        activity,
+        ..Default::default()
+    };
+    match shared.bench.set(shared, ask).await {
+        Ok(status) => Reply::new("set", bench_text(&status)),
+        Err(error) => Reply::new("refused", format!("No load test: {error}.")),
+    }
+}
+
+/// How a load test goes, as a system line.
+fn bench_text(status: &BenchStatus) -> String {
+    let Some(world) = &status.world_name else {
+        return "No load test runs.".to_owned();
+    };
+    let mut text = format!(
+        "Load test in {world}: {} of {} players ({}).",
+        status.players, status.wanted, status.activity
+    );
+    if let Some(trouble) = &status.trouble {
+        text += &format!(" No more can enter: {trouble}.");
+    }
+    if let Some(window) = &status.window {
+        text += &format!(
+            " {}: trvd {:.0} % of a core, the world's thread {:.0} %, thinks {:.1} ms, late {:.1} %, \
+             moves seen after {:.0} ms, {} mobs awake.",
+            window.verdict,
+            window.cpu_percent,
+            window.world_thread_percent,
+            window.think_p99_ms,
+            window.late_percent,
+            window.relay_p99_ms.unwrap_or(0.0),
+            window.mobs_awake
+        );
+    }
+    text
 }
 
 /// `!pvp`: the switch of the admin's world, set when `on` is given.
@@ -1581,6 +1672,7 @@ mod tests {
             "pickup" => "Usage: !pickup",
             "give" => GIVE_USAGE,
             "drop" => DROP_USAGE,
+            "bench" => BENCH_USAGE,
             "protection" => PROTECTION_USAGE,
             "help" => "Usage: !help",
             "where" => "Usage: !where",
@@ -1594,6 +1686,7 @@ mod tests {
     #[test]
     fn lines_parse_command_or_answer() {
         let ok = |command| Some(Ok(command));
+        let bench = |players, activity| Command::Bench { players, activity };
         let prefab = |path| PrefabPath::new(path).unwrap();
         let give = |path, count| {
             ok(Command::Give {
@@ -1629,6 +1722,13 @@ mod tests {
             ("!Spawn  Tortoise_Small   5", spawn("tortoise_small", 5)),
             ("!spawn trex 3\n", spawn("trex", 3)),
             ("!pvp", ok(Command::Pvp(None))),
+            ("!bench", ok(bench(None, None))),
+            (
+                "!Bench 64 Fight",
+                ok(bench(Some(64), Some(BenchActivity::Fight))),
+            ),
+            ("!bench 257", usage("bench")),
+            ("!bench 8 sleep", usage("bench")),
             ("!PvP On", ok(Command::Pvp(Some(true)))),
             ("!protection", ok(Command::Protection(None))),
             ("!Protection OFF", ok(Command::Protection(Some(false)))),
@@ -1845,6 +1945,7 @@ mod tests {
             "!despawn",
             "!pvp [on|off]",
             "!protection [on|off]",
+            "!bench [players]",
             "!probe <kind> <hi> <light>",
             "!stamp <blueprint> [0|90|180|270]",
             "!unstamp",

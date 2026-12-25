@@ -215,6 +215,19 @@ impl WorldHost {
         })
     }
 
+    /// Puts `account`, in no world, at `level` in its class, for the load test's fighters
+    /// (`crate::world::bench`).
+    pub(crate) fn preset_level(&mut self, store: &mut Store, account: AccountId, level: u32) {
+        let class = self.registry.stored_class(store, account).ok();
+        let Some((class, wire)) = class.and_then(|class| Some((class, self.classes.wire(class)?)))
+        else {
+            return;
+        };
+        let before = self.stored_progress(store, account).remove(&class);
+        let (after, _) = (before.unwrap_or_default()).changed(ProgressChange::SetLevel(level));
+        self.store_progress(store, account, wire, after);
+    }
+
     /// The active class of `session`'s player; `None` when it is in no world.
     pub(super) fn active_class(&self, session: SessionId) -> Option<ClassId> {
         let world = self.registry.world_of(session)?;
