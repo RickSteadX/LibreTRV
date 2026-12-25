@@ -254,12 +254,10 @@ pub fn matchmaking(data: &WorldData, order: &DelveOrder, hub: Option<i64>) -> Ve
 /// again the power rank.
 fn member(row: &MemberRow) -> Object<'static> {
     let int = |n: u64, v: i64| field(n, Value::Varint(zigzag(v)));
-    // f1 travels on wire 2 unzigzagged: the reader's signed form of the plain varint `plain`.
-    let plain = (row.plain >> 1).cast_signed() ^ -((row.plain & 1).cast_signed());
     Object {
         fields: vec![
             int(0, row.class),
-            field(1, Value::Signed(plain)),
+            field(1, Value::Uint(row.plain)),
             int(2, row.f2),
             int(3, row.f3),
             int(0, row.power_rank),

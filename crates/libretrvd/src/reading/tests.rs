@@ -75,12 +75,11 @@ fn class_updates_carry_active_class() {
         assert_eq!(parse_class_update(&update), None, "{bytes:?}");
         assert_eq!(parse_own_class_update(&update), None, "{bytes:?}");
     }
-    // Field 2 as trvd wrote it before it followed the official form, `22 <zigzag>`, and
-    // after field 0's vector, as libretrv-entity's Body writes the built player's class
+    // Field 2 as an unsigned, `22 <plain>`, and after field 0's vector, as libretrv-entity's Body writes the built player's class
     // progression (`content::built`).
-    let old = entity_update(70_000, &[vec![0x14, 0x03, 0x22, 0x0e, 0x1e]]);
-    assert_eq!(parse_class_update(&old), Some((70_000, 7)));
-    assert_eq!(parse_own_class_update(&old), Some((70_000, 7, None)));
+    let plain = entity_update(70_000, &[vec![0x14, 0x03, 0x22, 0x07, 0x1e]]);
+    assert_eq!(parse_class_update(&plain), Some((70_000, 7)));
+    assert_eq!(parse_own_class_update(&plain), Some((70_000, 7, None)));
     let mut progress = libretrv_entity::Body::new(wires::CLASS).unwrap();
     progress
         .set(0, Val::List(vec![Val::Int(1); 18]))

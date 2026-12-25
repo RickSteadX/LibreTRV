@@ -7,7 +7,6 @@ use serde::Serialize;
 
 use super::recipes::Collectable;
 use crate::binfab::{self, Field, Object, Value};
-use crate::varint::zigzag;
 use crate::{Error, Install};
 
 /// The folder of the claim files.
@@ -93,8 +92,8 @@ impl Claim {
                 ),
                 ("ClaimPoints", 0) => {
                     let raw = match value {
-                        Value::Signed(points) => zigzag(*points),
-                        _ => value.as_varint().unwrap_or_default(),
+                        Value::Varint(points) | Value::Uint(points) => *points,
+                        _ => 0,
                     };
                     let raw = u32::try_from(raw).unwrap_or(u32::MAX);
                     self.points = self.points.saturating_add(raw);

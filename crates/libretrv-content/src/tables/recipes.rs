@@ -149,7 +149,7 @@ impl Requirement {
         // After the type name and the failure text.
         for field in fields.iter().skip(2) {
             let param = match &field.value {
-                Value::Varint(_) | Value::Signed(_) => field.value.as_zigzag().map(Param::Int),
+                Value::Varint(_) | Value::Uint(_) => field.value.as_zigzag().map(Param::Int),
                 Value::Fixed32(bits) => Some(Param::Float(f32::from_bits(*bits))),
                 Value::Bytes(_) => field
                     .value

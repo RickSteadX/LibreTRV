@@ -118,7 +118,7 @@ fn catch_buffs_owner_and_second_refreshes() {
             ..still_pulse()
         };
         Prefab {
-            finder: Some(Box::new(finder_of(-1, 1.0, &[IS_OWNER], NONE))),
+            finder: Some(Box::new(finder_of(0, 1.0, &[IS_OWNER], NONE))),
             ..effect(name, 0x108, f32::MIN, &[], EffectDetail::Pulse(pulse))
         }
     };

@@ -153,7 +153,7 @@ fn ice_mage_abilities_match_notes() {
         finder.filters().collect::<Vec<_>>(),
         ["Hostile", "Hurtable"]
     );
-    assert_eq!((finder.sort.as_str(), finder.count), ("Random", 5));
+    assert_eq!((finder.sort.as_str(), finder.count), ("Random", 10));
     // Frozen Ward: f7 55, f3 30 and its two strings.
     let UseKind::SelfCast(ward) = &ability("iceward").kind else {
         panic!("iceward is no self-cast")
@@ -618,7 +618,7 @@ fn knight_redirect_finds_friends() {
     assert_eq!(finder.source, "Chunk");
     assert_eq!(finder.shape, Some(MeleeShape::Sphere { radius: 8.0 }));
     assert_eq!(finder.filters().collect::<Vec<_>>(), ["Friendly"]);
-    assert_eq!((finder.sort.as_str(), finder.count), ("None", -4));
+    assert_eq!((finder.sort.as_str(), finder.count), ("None", 7));
 }
 
 #[test]
@@ -1215,7 +1215,7 @@ fn finder_trees_and_holders_read() {
     };
     let (recount, kept) = raiser("recount_dragonpower_spawner");
     let skellittle = tag("skellittle", tables::TagOwner::Searcher);
-    assert!(recount.count == 3 && recount.owned() && !kept);
+    assert!(recount.count == 6 && recount.owned() && !kept);
     assert_eq!(recount.filter, skellittle);
     let (frenzy, _) = raiser("primary_frenzy_spawner_1");
     let unpossessed = tables::Filter::Class {
@@ -2162,14 +2162,14 @@ fn chloromancer_triggers_and_auras() {
     let finds =
         |finder: &tables::Finder| (finder.filter.name().to_owned(), finder.count, finder.shape);
     let sphere = |radius| Some(MeleeShape::Sphere { radius });
-    // The lasher's aura: 10 s, every 0.8 s from its start, at most 16 foes within 5.
+    // The lasher's aura: 10 s, every 0.8 s from its start, at most 32 foes within 5.
     let (life, period, delay, finder) = pulse("seedling_lasher_effect_bulb_fullhealth_aoe");
     assert_eq!((life, period, delay), (10.0, 0.8, 0.0));
-    assert_eq!(finds(&finder), ("Hostile".into(), 16, sphere(5.0)));
-    // The gem's: 12 s, every 1.5 s from 1 s on, at most 5 friends within 7.
+    assert_eq!(finds(&finder), ("Hostile".into(), 32, sphere(5.0)));
+    // The gem's: 12 s, every 1.5 s from 1 s on, at most 10 friends within 7.
     let (life, period, delay, finder) = pulse("gem/empowered_healing_aoe");
     assert_eq!((life, period, delay), (12.0, 1.5, 1.0));
-    assert_eq!(finds(&finder), ("Friendly".into(), 5, sphere(7.0)));
+    assert_eq!(finds(&finder), ("Friendly".into(), 10, sphere(7.0)));
 }
 
 #[test]

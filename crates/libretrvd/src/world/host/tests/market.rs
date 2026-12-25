@@ -53,7 +53,7 @@ fn listing_shows_after_minute() {
     drain(&mut to_alice);
     drain(&mut to_bob);
 
-    // Alice lists two stones for 1,000 flux: the fee of the client's curve, 25, is taken, and
+    // Alice lists two stones for 1,000 flux: the fee of the client's curve, 50, is taken, and
     // her slot 0 holds the listing her answer names.
     let held = |f: &Fixture, prefab: &str| {
         let inventory = f.host.registry().inventory(SessionId(1)).unwrap();
@@ -77,7 +77,7 @@ fn listing_shows_after_minute() {
     (f.host)
         .add_listing(&mut f.store, SessionId(1), &asked, Instant::now())
         .unwrap();
-    assert_eq!((held(&f, STONE), held(&f, FLUX)), (1, 75));
+    assert_eq!((held(&f, STONE), held(&f, FLUX)), (1, 50));
     let told = drain(&mut to_alice);
     let success = told
         .iter()
@@ -301,8 +301,8 @@ fn sale_moves_flux_and_item() {
     };
     let stone = list(&mut f, &mut to_alice, 0, STONE, 2, 1_000);
     let pouch = list(&mut f, &mut to_alice, 1, POUCH, 1, 500);
-    // Each listing's fee of the client's curve, 25.
-    assert_eq!(held(&f, 1, FLUX), 50);
+    // Each listing's fee of the client's curve, 50.
+    assert_eq!(held(&f, 1, FLUX), 0);
     f.host
         .registry
         .set_wall_clock(Instant::now(), START + 61_000);
@@ -340,11 +340,11 @@ fn sale_moves_flux_and_item() {
     );
     assert_eq!(
         (stored(&mut f, alice, STONE), stored(&mut f, alice, FLUX)),
-        (1, 50)
+        (1, 0)
     );
     let listing = f.store.market().get(&stone).unwrap().unwrap();
     // Owed: the price, less the 10 % cut, plus the fee back.
-    assert_eq!((listing.state, listing.owed), (ListingState::Sold, 925));
+    assert_eq!((listing.state, listing.owed), (ListingState::Sold, 950));
     // A second buy of it moves nothing.
     let again = buy(&mut f, &stone, STONE, 2, 1_000);
     assert_eq!(again, Err(MarketRefusal::Unavailable));
@@ -377,21 +377,21 @@ fn sale_moves_flux_and_item() {
                 _ => None,
             }
         });
-    // What it made without the 25 fee, which the client adds.
+    // What it made without the 50 fee, which the client adds.
     assert_eq!(slot_0, Some((Some(Val::Bool(true)), Some(Val::Int(900)))));
 
-    // Her claim pays the 925 once, and frees the slot.
+    // Her claim pays the 950 once, and frees the slot.
     let claim = (SlotAsk::Claim, 7, 0);
     (f.host)
         .listing_slot(&mut f.store, SessionId(1), claim, Instant::now())
         .unwrap();
     let claimed = answer(&drain(&mut to_alice), "OnClaimListingSuccess");
-    assert_eq!(claimed[2], Param::Int(925));
-    assert_eq!((held(&f, 1, FLUX), stored(&mut f, alice, FLUX)), (975, 975));
+    assert_eq!(claimed[2], Param::Int(950));
+    assert_eq!((held(&f, 1, FLUX), stored(&mut f, alice, FLUX)), (950, 950));
     assert_eq!(f.store.market().get(&stone).unwrap(), None);
     let twice = (f.host).listing_slot(&mut f.store, SessionId(1), claim, Instant::now());
     assert_eq!(twice, Err(MarketRefusal::BadSlot));
-    assert_eq!(stored(&mut f, alice, FLUX), 975);
+    assert_eq!(stored(&mut f, alice, FLUX), 950);
 
     // The Credit Pouch: 250 credits in Bob's wallet, its 0xA6 with the answer, no pouch.
     buy(&mut f, &pouch, POUCH, 1, 500).unwrap();

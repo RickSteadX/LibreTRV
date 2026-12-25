@@ -971,7 +971,7 @@ fn type_39_finder_finds_casters_body() {
             tag: "t".to_owned(),
             owner: TagOwner::Searcher,
         },
-        ..finder_of(-1, 25.0, &[], NONE)
+        ..finder_of(0, 25.0, &[], NONE)
     };
     let found = |name: &str, duration, applies, period, finder| Prefab {
         finder: Some(finder),
@@ -997,7 +997,7 @@ fn type_39_finder_finds_casters_body() {
             2.0,
             "buff",
             1.0,
-            Box::new(finder_of(-1, 5.0, &[FRIENDLY], NONE)),
+            Box::new(finder_of(0, 5.0, &[FRIENDLY], NONE)),
         ),
         refreshable(bare(&path("buff"), 30.0)),
         body_of(&path("body"), &path("dying"), &["t"]),

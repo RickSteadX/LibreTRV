@@ -553,7 +553,7 @@ fn tools_tend_own_garden() {
             harvests: false,
         }),
         finder: Some(Box::new(Finder {
-            count: -1,
+            count: 0,
             source: "Chunk".to_owned(),
             shape: Some(MeleeShape::Box {
                 size: [2.0, 1.0, 2.5],
@@ -858,7 +858,7 @@ fn ready_plant_harvest_and_mushroom_loot() {
             harvests: true,
         }),
         finder: Some(Box::new(Finder {
-            count: -1,
+            count: 0,
             source: "Chunk".to_owned(),
             shape: Some(MeleeShape::Box {
                 size: [2.0, 1.0, 2.5],

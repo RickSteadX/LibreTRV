@@ -9,7 +9,7 @@
 //! ```text
 //! object  = { field }* END                          END = 0x1E
 //! field   = T value(T)
-//! value   t=0: uleb   t=2: uleb, zigzag   t=4: 4 bytes   t=6: 8 bytes   t=8: uleb len + bytes
+//! value   t=0: uleb   t=2: uleb   t=4: 4 bytes   t=6: 8 bytes   t=8: uleb len + bytes
 //!         t=C: fixed array: H, then count bare values of the element type
 //!         t=A: uleb class id, then an object (rare; reading unconfirmed)
 //!         t=E kind 2: object
@@ -91,8 +91,8 @@ pub enum Value<'a> {
     /// Wire type 0: an unsigned varint. Even values are often zigzag-encoded enums or
     /// booleans; see [`Value::as_zigzag`].
     Varint(u64),
-    /// Wire type 2: a zigzag-decoded signed varint.
-    Signed(i64),
+    /// Wire type 2: a varint of a field the schema calls a uint, never zigzag-encoded.
+    Uint(u64),
     /// Wire type 4: four bytes, little-endian (often an `f32`).
     Fixed32(u32),
     /// Wire type 6: eight bytes, little-endian.
@@ -249,11 +249,11 @@ impl<'a> Value<'a> {
         }
     }
 
-    /// A signed reading: wire type 2 as stored, wire type 0 zigzag-decoded.
+    /// The integer a varint holds: wire type 2 as stored, wire type 0 zigzag-decoded.
     pub fn as_zigzag(&self) -> Option<i64> {
         match self {
             Self::Varint(v) => Some(varint::unzigzag(*v)),
-            Self::Signed(v) => Some(*v),
+            Self::Uint(v) => i64::try_from(*v).ok(),
             _ => None,
         }
     }
@@ -315,7 +315,7 @@ impl<'a> Value<'a> {
     pub fn element(&self) -> Element {
         match self {
             Self::Varint(_) => Element::Scalar(0x0),
-            Self::Signed(_) => Element::Scalar(0x2),
+            Self::Uint(_) => Element::Scalar(0x2),
             Self::Fixed32(_) => Element::Scalar(0x4),
             Self::Fixed64(_) => Element::Scalar(0x6),
             Self::Bytes(_) => Element::Scalar(0x8),
@@ -849,7 +849,7 @@ impl<'a> Parser<'a> {
     fn scalar(&mut self, at: usize, nibble: u8) -> Option<Value<'a>> {
         match nibble {
             0x0 => self.uleb().map(Value::Varint),
-            0x2 => self.uleb().map(|v| Value::Signed(varint::unzigzag(v))),
+            0x2 => self.uleb().map(Value::Uint),
             0x4 => self
                 .take(4)
                 .and_then(|b| b.try_into().ok())
@@ -1439,7 +1439,7 @@ mod tests {
 
     #[test]
     fn scalars_and_sections() {
-        // f0 varint 4, f1 signed (zigzag 3 = -2), f2 fixed64, f3 tagged {f0 "x"}, END, then an
+        // f0 varint 4, f1 uint 3, f2 fixed64, f3 tagged {f0 "x"}, END, then an
         // empty second section.
         let mut data = vec![0x00, 0x04, 0x12, 0x03, 0x26];
         data.extend(1.5f64.to_le_bytes());
@@ -1450,7 +1450,7 @@ mod tests {
         let root = doc.root().expect("root");
         assert_eq!(root.get(0), Some(&Value::Varint(4)));
         assert_eq!(root.get(0).and_then(Value::as_zigzag), Some(2));
-        assert_eq!(root.get(1), Some(&Value::Signed(-2)));
+        assert_eq!(root.get(1), Some(&Value::Uint(3)));
         assert_eq!(root.get(2).and_then(Value::as_f64), Some(1.5));
         match root.get(3) {
             Some(Value::Tagged {
@@ -1555,8 +1555,7 @@ mod tests {
             (&delta, parse_sections_delta(&delta)),
         ] {
             assert!(doc.is_complete(), "{doc}");
-            let five = Value::Signed(varint::unzigzag(5));
-            assert_eq!(second(&doc), (2, Some(five)));
+            assert_eq!(second(&doc), (2, Some(Value::Uint(5))));
             assert_eq!(&crate::binfab::encode_document(&doc), data);
         }
     }

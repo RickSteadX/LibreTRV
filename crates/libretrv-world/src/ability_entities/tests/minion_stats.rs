@@ -34,7 +34,7 @@ fn minion_pool_fills_from_absorbs() {
         Prefab {
             finder: Some(Box::new(Finder {
                 filter,
-                ..finder_of(-1, 10.0, &[], NONE)
+                ..finder_of(0, 10.0, &[], NONE)
             })),
             ..effect(&path(name), 0x108, -1.0, &[], EffectDetail::Pulse(pulse))
         }

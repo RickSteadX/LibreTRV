@@ -5,7 +5,7 @@
 use libretrv_content::binfab::{
     self, DeltaEntry, Element, Failure, FailureKind, Field, Object, Pointer, Value,
 };
-use libretrv_content::varint::{self, VarintError, unzigzag, zigzag};
+use libretrv_content::varint::{self, VarintError, unzigzag};
 
 use crate::body::{EmbeddedEntity, Obj, Val};
 use crate::schema::{
@@ -652,9 +652,7 @@ fn read(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Val>
     let val = match value {
         Value::Varint(raw) if kind == Some(T::Bool) => Val::Bool(*raw != 0),
         Value::Varint(raw) => Val::Int(unzigzag(*raw)),
-        // A uint on wire 1 is a plain varint; the tree unzigzags it.
-        Value::Signed(v) if kind == Some(T::Uint) => Val::Int(zigzag(*v) as i64),
-        Value::Signed(v) => Val::Int(*v),
+        Value::Uint(v) => Val::Int(*v as i64),
         Value::Fixed32(bits) if kind == Some(T::Color) => Val::Color(*bits),
         Value::Fixed32(bits) => Val::F32(f32::from_bits(*bits)),
         Value::Fixed64(bits) if kind == Some(T::Double) => Val::F64(f64::from_bits(*bits)),
@@ -802,7 +800,7 @@ fn fits(kind: FieldType, value: &Value<'_>) -> bool {
     };
     match kind {
         T::Int | T::Enum | T::Bool => matches!(value, Value::Varint(_)),
-        T::Uint => matches!(value, Value::Varint(_) | Value::Signed(_)),
+        T::Uint => matches!(value, Value::Varint(_) | Value::Uint(_)),
         T::Float | T::Color => matches!(value, Value::Fixed32(_)),
         T::Int64 | T::Double | T::Uint64 => matches!(value, Value::Fixed64(_)),
         T::String => matches!(value, Value::Bytes(_)),
@@ -1584,7 +1582,7 @@ mod tests {
                 count: entries.len() as u64,
                 entries: (entries.iter())
                     .map(|(key, value)| match value {
-                        Val::Int(value) => (*key, op(Value::Varint(zigzag(*value)))),
+                        Val::Int(value) => (*key, op(Value::Varint(varint::zigzag(*value)))),
                         other => panic!("{other:?}"),
                     })
                     .collect(),

@@ -4,7 +4,7 @@
 use super::entity::write_entity;
 use super::tree::{Document, Field, Object, Pointer, Value, index_token};
 use super::{COMPOSITE_TERMINATOR, END, KEYED_ENTRY, KEYED_TERMINATOR};
-use crate::varint::{write_uleb, zigzag};
+use crate::varint::write_uleb;
 
 /// Writes the sections of a document, each closed by END. A document that stopped early is written
 /// as far as it was read, so it does not give its input back.
@@ -39,8 +39,7 @@ pub fn encode_field(field: &Field<'_>, out: &mut Vec<u8>) {
 /// bytes, an object's fields and END, a composite's header, elements and terminator.
 pub fn encode_value(value: &Value<'_>, out: &mut Vec<u8>) {
     match value {
-        Value::Varint(v) => write_uleb(*v, out),
-        Value::Signed(v) => write_uleb(zigzag(*v), out),
+        Value::Varint(v) | Value::Uint(v) => write_uleb(*v, out),
         Value::Fixed32(bits) => out.extend_from_slice(&bits.to_le_bytes()),
         Value::Fixed64(bits) => out.extend_from_slice(&bits.to_le_bytes()),
         Value::Bytes(bytes) => write_bytes(bytes, out),
@@ -236,7 +235,7 @@ mod tests {
         };
         let root = object(vec![
             field(0, Value::Varint(300)),
-            field(1, Value::Signed(-70_000)),
+            field(1, Value::Uint(139_999)),
             field(2, Value::Fixed64(f64::MAX.to_bits())),
             field(3, Value::Bytes(b"$prefabs_made_up_name")),
             field(
@@ -353,7 +352,7 @@ mod tests {
     fn encode_value_writes_after_token() {
         let mut out = Vec::new();
         encode_value(&Value::Varint(0), &mut out);
-        encode_value(&Value::Signed(-1), &mut out);
+        encode_value(&Value::Uint(1), &mut out);
         encode_value(&Value::Bytes(b"ab"), &mut out);
         encode_value(&Value::Object(Object::default()), &mut out);
         assert_eq!(out, [0x00, 0x01, 0x02, b'a', b'b', 0x1E]);
@@ -419,7 +418,7 @@ mod tests {
             let depth = depth + 1;
             match element {
                 Element::Scalar(0x0) => Value::Varint(self.number()),
-                Element::Scalar(0x2) => Value::Signed(self.number() as i64),
+                Element::Scalar(0x2) => Value::Uint(self.number()),
                 Element::Scalar(0x4) => Value::Fixed32(self.next() as u32),
                 Element::Scalar(0x6) => Value::Fixed64(self.next()),
                 Element::Scalar(0x8) => Value::Bytes(self.string()),

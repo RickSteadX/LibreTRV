@@ -2390,14 +2390,14 @@ fn changes(f: &mut Fixture, session: u64) -> Vec<Planted> {
 /// The made-up upkeep interactive of the gardening tests' plants.
 const UPKEEP: &str = "plant/meta/zq_upkeep";
 
-/// A garden plant item's body in the install's form: [`UPKEEP`], -1 and no plant, then 0,
+/// A garden plant item's body in the install's form: [`UPKEEP`], 1 and no plant, then 0,
 /// shared, a time as a double, no tag, 0 and 0.0 extra seconds.
 fn plant_template() -> Vec<u8> {
     use libretrv_content::binfab::{Field, Object, Value, encode_sections};
     let field = |number, value| Field { number, value };
     let s0 = vec![
         field(0, Value::Bytes(UPKEEP.as_bytes())),
-        field(1, Value::Signed(-1)),
+        field(1, Value::Uint(1)),
         field(2, Value::Bytes(b"")),
     ];
     let s1 = vec![

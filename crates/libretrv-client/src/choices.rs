@@ -1927,7 +1927,7 @@ mod tests {
     #[test]
     fn updates_carry_transform_and_class() {
         let position = Vec3::new(1.0, 2.0, 3.0);
-        let mut components = vec![0x14, 0x03, 0x22, 0x0e, 0x1e];
+        let mut components = vec![0x14, 0x03, 0x22, 0x07, 0x1e];
         components.extend(transform_component(position));
         let update = msgs::WorldEntityUpdate {
             entity_or_container_id: 88,

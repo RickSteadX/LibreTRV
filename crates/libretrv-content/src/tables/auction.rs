@@ -18,7 +18,7 @@ pub const MAX_PRICE: i32 = 50_000_000;
 
 /// The tax file of 103-457 (dump:8684): the cut and the fields 1 to 5,
 /// each field the install's file lacks taking its value here.
-const TAX_FILE: (f64, [i32; 5]) = (10.0, [25, 32_500, 750, 3_000, 20_000_000]);
+const TAX_FILE: (f64, [i32; 5]) = (10.0, [50, 65_000, 1_500, 6_000, 40_000_000]);
 
 /// The Marketplace's files, read; empty lists and the 103-457 tax when the install
 /// lacks them.
