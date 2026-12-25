@@ -302,6 +302,23 @@ mod tests {
         assert!(trophies > 100, "{trophies}");
     }
 
+    /// Every player sees every mob the worlds may spawn: none is of a prefab shown to those on a
+    /// quest alone, which fights the others unseen.
+    #[test]
+    fn roster_mobs_are_shown_to_all() {
+        let Some(root) = std::env::var_os("TRV_INSTALL").map(std::path::PathBuf::from) else {
+            eprintln!("TRV_INSTALL is not set: skipped");
+            return;
+        };
+        let content = from_install(&root).unwrap();
+        // One that is, so that the gates are known to be read.
+        let quest_yeti = "npc/events/dec2021/daily_snowfest_yeti";
+        assert!(content.visibility.gate(quest_yeti).is_some());
+        for (_, mob) in content.data.roster() {
+            assert_eq!(content.visibility.gate(&mob.prefab), None, "{}", mob.prefab);
+        }
+    }
+
     #[test]
     fn a_missing_install_is_an_error() {
         let dir = tempfile::tempdir().unwrap();

@@ -252,7 +252,6 @@ roster:
   - {name: invader_hellbug, prefab: npc/events/hellbug/hellbug_red}
   - {name: invader_ice_giant, prefab: npc/giant_ice}
   - {name: invader_ladybug, prefab: npc/beetle_ladybug_shadow}   # the prefab tagged ladybuginvader
-  - {name: invader_yeti, prefab: npc/events/dec2021/daily_snowfest_yeti}
   - {name: invader_wolf, prefab: npc/events/2023/giant_wolf_alpha}
   # The standard invader of data/events.yaml `invasions`: prefab (meleeBasic, its 0x56 f6 14); wiki the Uber
   # worlds' invader outside the event invasions.

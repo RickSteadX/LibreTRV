@@ -108,7 +108,7 @@ events:
     effects: [effects/event/december_2024_questgiver_candy, effects/event/december_2024_questgiver_fae, effects/event/december_2024_questgiver_highlands, effects/event/december_2024_questgiver_neon, effects/event/december_2024_questgiver_spires, effects/event/december_2024_questgiver_undead,
               effects/event/community_donation_drive_active]
     live: [snowfest]
-    invasion: yeti                   # the Snowfest yeti; the 2026 evil snowvader fights by effects, not a brain
+    invasion: ice_giant              # the 12/15/2015 patch notes: "Ice Giants now invade the lands of Trove" for Snowfest
 
 # The seasons, each from the 1st of its month (seasonal_fall_empty 2026-09-01 to 12-01, the
 # ugc_adventure_box_<season> events of 2019-2020). Each has its schedule event
@@ -147,7 +147,6 @@ invasions:
     hellbug: invader_hellbug         # Prefab npc/events/hellbug/hellbug_red; the pick chosen here
     ladybug: invader_ladybug         # Prefab npc/beetle_ladybug_shadow
     ice_giant: invader_ice_giant     # Prefab npc/giant_ice
-    yeti: invader_yeti               # Prefab npc/events/dec2021/daily_snowfest_yeti
     wolves: invader_wolf             # Prefab npc/events/2023/giant_wolf_alpha; the pick chosen here
 
 # The Wild Mana and scavenger hunt rotations (data/adventure_worlds.yaml `events`), a set a month from the 1st,
