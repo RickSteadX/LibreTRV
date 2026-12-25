@@ -692,7 +692,8 @@ fn starter_box_opens(
         stackable: true,
         ..ItemDef::new(path)
     };
-    let items = named.iter().map(|path| material(path)).chain([cache]);
+    let others = named.iter().filter(|name| *name != path);
+    let items = others.map(|path| material(path)).chain([cache]);
     let items = ItemCatalog::from_items(items.collect());
     let book = LootboxBook::load(&items, &base.gem_tiers, data);
     let lockbox = items.get(path).and_then(|def| def.lockbox.as_ref());
@@ -731,7 +732,10 @@ fn starter_box_opens(
         });
         rewards.push(reward.unwrap_or_else(|| panic!("open {seed} refused")));
     }
-    assert_eq!(t.registry.inventory(at).unwrap().count_of(path), 0);
+    // What is left are the boxes a box gave.
+    let again = rewards.iter().filter(|reward| reward.prefab == path);
+    let again: u64 = again.map(|reward| u64::from(reward.count)).sum();
+    assert_eq!(t.registry.inventory(at).unwrap().count_of(path), again);
     rewards
 }
 
@@ -763,29 +767,27 @@ fn day_4_dragon_cache_opens() {
     assert!(rewards[0].count >= 10);
 }
 
-/// The Starter Chaos Chest draws the Chaos Chest's pool at its odds (a design choice). Each
-/// of its own three tags is the regular tier's table, so its opens give only what a Chaos
-/// Chest gives, flux about half the time. Before, every open was refused.
+/// The Starter Chaos Chest opens on its own commons (Trovesaurus') and the Chaos Chest's higher
+/// tiers, its commons even.
 #[test]
 fn starter_chaos_chest_draws_pool() {
     use libretrv_world::lootbox::LootboxData;
     const STARTER: &str = "item/lootbox/chaoschest_starter_notrade";
-    let tiers = ["common", "uncommon", "rare"];
-    let regular = tiers.map(|tier| format!("chaoschest_{tier}items"));
-    let pool = pool_of(LootboxData::builtin(), &regular);
-    let rewards = starter_box_opens(
-        STARTER,
-        tiers.map(|tier| format!("chaoschest_{tier}items_starter")),
-        400,
+    let data = LootboxData::builtin();
+    let commons = pool_of(data, &["chaoschest_commonitems_starter".to_owned()]);
+    let higher = pool_of(
+        data,
+        &["uncommon", "rare"].map(|tier| format!("chaoschest_{tier}items")),
     );
+    let tags = ["common", "uncommon", "rare"].map(|tier| format!("chaoschest_{tier}items_starter"));
+    let rewards = starter_box_opens(STARTER, tags, 400);
     for reward in &rewards {
-        assert!(pool.contains(&reward.prefab), "{reward:?}");
+        let known = commons.contains(&reward.prefab) || higher.contains(&reward.prefab);
+        assert!(known, "{reward:?}");
     }
-    // The common tier's flux row: 50.59 of its 86.
-    let flux = rewards
-        .iter()
-        .filter(|reward| reward.prefab == "item/crafting/flux");
-    assert!((150..=250).contains(&flux.count()), "{rewards:?}");
+    let given = |item: &&String| rewards.iter().any(|reward| reward.prefab == **item);
+    let seen = commons.iter().filter(given).count();
+    assert!(seen + 3 > commons.len(), "{seen} of {}", commons.len());
 }
 
 /// Every row of data/lootboxes.yaml resolves on 103-457, and the listed boxes open.

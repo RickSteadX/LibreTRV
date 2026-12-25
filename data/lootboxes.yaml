@@ -439,9 +439,9 @@ tables:
       - {p: 25, table: chaos_featured_current}              # "Current Item of the Week"
       - {p: 65, table: chaos_featured_previous}             # "A Previous Item of the Week"
       - {p: 10, table: chaos_chaotic}
-  # The Starter Chaos Chest (chaoschest_starter_notrade) has its own tags and no source for them; each draws
-  # the Chaos Chest's table at the same odds.
-  chaoschest_commonitems_starter:   # Trovesaurus
+  # The Starter Chaos Chest (chaoschest_starter_notrade) has its own tags. Trovesaurus lists its commons but no odds,
+  # so they are even. Its higher tiers have no source; they draw the Chaos Chest's tables at the same odds.
+  chaoschest_commonitems_starter:
     src: wiki
     rows:
       - {p: 1, item: item/unlocker/recipe_block_texture}
