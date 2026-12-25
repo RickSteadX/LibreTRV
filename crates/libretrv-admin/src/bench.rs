@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{InvalidValue, WorldId, WorldRef};
 
 /// The most players a test puts in its world.
-pub const BENCH_PLAYERS_MAX: u32 = 256;
+pub const BENCH_PLAYERS_MAX: u32 = 512;
 /// How long a test lasts when nobody stops it, in minutes.
 pub const BENCH_MINUTES_DEFAULT: u32 = 30;
 /// The longest [`BenchSetParams::minutes`].

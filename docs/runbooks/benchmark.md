@@ -1,7 +1,7 @@
 # Benchmark runbook: how many players a world bears
 
 The running trvd can fill one world with players it plays itself, while real players are on. They walk, fight and ride
-about, the real players see them, and trvd measures what they cost. Up to 256 at a time, one test at a time.
+about, the real players see them, and trvd measures what they cost. Up to 512 at a time, one test at a time.
 
 ## Run one
 
@@ -45,6 +45,10 @@ the real players' sight.
 | MOBS | Awake and in all |
 
 A world past its limit shows first in THINK P99 and LATE. `trvctl server metrics` names the jobs that take the time.
+
+For scale, 512 players in a new tier 10 world on a 16-core server, a minute each: walking took 32 % of the world's
+thread, the mix 57 %, all riding 61 %, moves arriving within 63 ms in 99 of 100. They were sent 20 to 34 MB a second in
+all, up to 67 kB a second each, so upload runs out first on most lines.
 
 ## What it does not show
 

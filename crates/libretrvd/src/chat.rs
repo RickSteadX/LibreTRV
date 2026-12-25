@@ -42,7 +42,7 @@ pub(crate) const MAX_BLUEPRINT_NAME: usize = 80;
 pub(crate) const MAX_LISTED: usize = 10;
 
 const BENCH_USAGE: &str =
-    "Usage: !bench [players 0-256] [mix|walk|fight|roam]; 0 stops it, nothing shows how it goes.";
+    "Usage: !bench [players 0-512] [mix|walk|fight|roam]; 0 stops it, nothing shows how it goes.";
 const SPAWN_USAGE: &str = "Usage: !spawn <name> [count 1-5]; !help lists the names.";
 
 /// `!titan`'s usage, its floors shadow_tower.yaml's.
@@ -1736,7 +1736,7 @@ mod tests {
                 "!Bench 64 Fight",
                 ok(bench(Some(64), Some(BenchActivity::Fight))),
             ),
-            ("!bench 257", usage("bench")),
+            ("!bench 513", usage("bench")),
             ("!bench 8 sleep", usage("bench")),
             ("!PvP On", ok(Command::Pvp(Some(true)))),
             ("!protection", ok(Command::Protection(None))),

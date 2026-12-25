@@ -687,14 +687,15 @@ impl Crowd {
                 visible: !plan.hidden,
             };
             let seated = puppets::seat(&shared, session, spec, (outbox, Some(map_outbox))).await;
-            let seated = seated.map_err(|error| {
+            let mut seated = seated.map_err(|error| {
                 stop.cancel();
                 error.to_string()
             })?;
             let (world, entity) = (plan.world, EntityId(seated.entity));
             plan.host
                 .post_world(move |_, host| host.draw_distance(world, entity, DRAW_DISTANCE));
-            let first = seated.direct.clone();
+            // Its client reads them off its connection.
+            let first = std::mem::take(&mut seated.direct);
             shared.tracker.spawn(serve_game(
                 game_line,
                 (first, reader),
@@ -806,8 +807,10 @@ async fn serve_game(
 ) {
     conn.deflate_sends();
     let behind = inbox.fell_behind().clone();
-    let serve = async {
+    let serve = async move {
         conn.send_packed(&first).await?;
+        // The players it found there: in a crowd, megabytes.
+        drop(first);
         conn.in_game();
         let mut after = None;
         while let Some(frame) = game::next_frame(&mut inbox, after).await {
