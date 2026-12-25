@@ -104,7 +104,7 @@ plants:
   src: "seen: daydrop 1,656 and acrobatbark 162 hang (ceiling above every one), wallflowers 158 on walls (A1, the delves); dreamdew 221, moss 241, queentrumpets 25 on floors"
 ore:
   kind: 27
-  ids: {gleamstone: 11, builderite: 12, ancientgears: 13, moonstone: 14, quirkstone: 15, lunarium: 16,
+  ids: {gleamstone: 11, bard: 28, builderite: 12, ancientgears: 13, moonstone: 14, quirkstone: 15, lunarium: 16,
         buildersbox: 23, builderschest: 24, buildersvault: 25}
   single: [buildersbox, builderschest, buildersvault]
   node: [1, 20]            # a node's cells
@@ -116,6 +116,6 @@ tiers:
   - {plants: {daydrop: 4, dreamdew: 1, moonlitmoss: 4, acrobatbark: 2},
      ore: {gleamstone: 22, moonstone: 15, quirkstone: 11, builderite: 13.5, buildersbox: 0.1, builderschest: 0.4}, src: "seen A T3"}
   - {plants: {moonlitmoss: 5, acrobatbark: 3, wallflowers: 5, queentrumpets: 1}, ore: {builderite: 62, builderschest: 0.7}, src: "seen A T4 (3 rooms)"}
-  - {plants: {wallflowers: 5, queentrumpets: 1}, ore: {builderite: 30, quirkstone: 12, ancientgears: 10, lunarium: 16, builderschest: 0.7, buildersvault: 0.3},
-     src: "inferred A T5 kinds; the counts chosen here"}
+  - {plants: {wallflowers: 5, queentrumpets: 1}, ore: {builderite: 30, quirkstone: 12, ancientgears: 10, lunarium: 16, bard: 2, builderschest: 0.7, buildersvault: 0.3},
+     src: "inferred A T5 kinds, and Bardium by its text (found rarely in Tier 5); the counts chosen here"}
 fixed: {layer: biome/gen/geode_cave_a_fixed, src: "unknown: named in WORLD_DATA; content server-only; not built"}

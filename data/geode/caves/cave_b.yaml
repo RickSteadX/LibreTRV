@@ -115,7 +115,7 @@ plants:
   src: "seen B1+B2 plant cells: daydrop 1,138 under ceilings, sunsap 359, moss 415, cave birds 262, fireheart 57 on floors, wallflowers 19 of 30 on walls"
 ore:
   kind: 27
-  ids: {gleamstone: 11, builderite: 12, ancientgears: 13, blazine: 17, sparkzite: 18, everlight: 19,
+  ids: {gleamstone: 11, bard: 28, builderite: 12, ancientgears: 13, blazine: 17, sparkzite: 18, everlight: 19,
         buildersbox: 23, builderschest: 24, buildersvault: 25}
   single: [buildersbox, builderschest, buildersvault]
   node: [1, 20]
@@ -130,6 +130,6 @@ tiers:
   - {plants: {moonlitmoss: 5, cavebirds_red: 2, wallflowers: 5, fireheartflower: 1}, ore: {builderite: 43, sparkzite: 40, builderschest: 0.6},
      src: "seen B T4 (one room; B2's 30 wallflowers and 57 fireheart all past the T4 face); inferred the chest from B T3"}
   - {plants: {wallflowers: 5, fireheartflower: 1},
-     ore: {builderite: 26, sparkzite: 24, ancientgears: 17, everlight: 17, builderschest: 0.6, buildersvault: 0.3},
-     src: "inferred B T5 kinds (everlight B's T5 ore); chosen here: the counts: B T4's 83 cells, 60 % to its two ores, 40 % to the T5 ores; no lava"}
+     ore: {builderite: 26, sparkzite: 24, ancientgears: 17, everlight: 17, bard: 2, builderschest: 0.6, buildersvault: 0.3},
+     src: "inferred B T5 kinds, and Bardium by its text (found rarely in Tier 5) (everlight B's T5 ore); chosen here: the counts: B T4's 83 cells, 60 % to its two ores, 40 % to the T5 ores; no lava"}
 fixed: {layer: biome/gen/geode_cave_b_fixed, src: "unknown: named in WORLD_DATA; 6 kits within 3 slots of the entrance repeat across B1 and B2; content server-only; not built"}

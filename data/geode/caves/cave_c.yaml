@@ -115,7 +115,7 @@ plants:
   src: "seen C1+C2 plant cells: daydrop 1,000 of 1,013 under ceilings, kelp 319, moss 305, cogwine 184, blossom 10 on floors, wallflowers 21 of 50 on walls (the rest wall cells by a floor or a ceiling)"
 ore:
   kind: 27
-  ids: {gleamstone: 11, builderite: 12, ancientgears: 13, geminite: 20, chronozine: 21, mightstone: 22,
+  ids: {gleamstone: 11, bard: 28, builderite: 12, ancientgears: 13, geminite: 20, chronozine: 21, mightstone: 22,
         buildersbox: 23, builderschest: 24, buildersvault: 25}
   single: [buildersbox, builderschest, buildersvault]
   node: [1, 20]
@@ -130,6 +130,6 @@ tiers:
   - {plants: {moonlitmoss: 5, cogwine: 2, wallflowers: 5, buildersblossom: 1}, ore: {builderite: 46, chronozine: 16, builderschest: 0.3},
      src: "seen C T4 (10 rooms)"}
   - {plants: {wallflowers: 5, buildersblossom: 1},
-     ore: {builderite: 28, chronozine: 10, ancientgears: 12, mightstone: 12, builderschest: 0.3, buildersvault: 0.3},
-     src: "inferred C T5 kinds (mightstone C's T5 ore); chosen here: the counts: C T4's 62 cells, 60 % to its two ores, 40 % to the T5 ores"}
+     ore: {builderite: 28, chronozine: 10, ancientgears: 12, mightstone: 12, bard: 2, builderschest: 0.3, buildersvault: 0.3},
+     src: "inferred C T5 kinds, and Bardium by its text (found rarely in Tier 5) (mightstone C's T5 ore); chosen here: the counts: C T4's 62 cells, 60 % to its two ores, 40 % to the T5 ores"}
 fixed: {layer: biome/gen/geode_cave_c_fixed, src: "unknown: named in WORLD_DATA; the -z spoke's kits and the first main room (0, 3, 1) north_south_pillars repeat across C1 and C2; content server-only; not built"}
