@@ -21,6 +21,7 @@ use thiserror::Error;
 
 use crate::cache::{ByteLru, CacheStats};
 use crate::error::Error;
+use crate::granny::Library;
 use crate::hash::trv_hash;
 use crate::inflate;
 use crate::reader::Reader;
@@ -315,11 +316,10 @@ pub struct Install {
     options: InstallOptions,
     archives: Vec<Archive>,
     entries: Vec<Entry>,
-    /// Entry ids sorted by ASCII-lowercased path, a path repeated (ignoring case) only by its
-    /// first in path order: the lookup by path, without a lowercased copy of every path.
-    by_path: Vec<usize>,
-    /// Entry ids sorted by ASCII-lowercased file name, then path; built on first use.
-    by_name: OnceLock<Vec<usize>>,
+    /// The entries by path.
+    by_path: Folded,
+    /// The entries by file name; built on first use.
+    by_name: OnceLock<Folded>,
     index_files: usize,
     archive_files_on_disk: usize,
     archive_bytes_on_disk: u64,
@@ -332,6 +332,39 @@ pub struct Install {
     layouts: Box<[OnceLock<Layout>]>,
     archives_inflated: AtomicU64,
     inflated_bytes: AtomicU64,
+    /// The rigs and animations read so far.
+    models: Library,
+}
+
+/// Entry ids by a text of theirs, ASCII case ignored: sorted by its hash, then by id, so that
+/// building it compares numbers and no text is held twice.
+struct Folded(Vec<(u64, usize)>);
+
+impl Folded {
+    /// The index of `texts`, the texts of the entries in the order of their ids.
+    fn of<'a>(texts: impl Iterator<Item = &'a str>) -> Self {
+        let mut ids: Vec<_> = (texts.enumerate())
+            .map(|(id, text)| (Self::hash(text), id))
+            .collect();
+        ids.sort_unstable();
+        Self(ids)
+    }
+
+    /// FNV-1a over the lowercased bytes.
+    fn hash(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte.to_ascii_lowercase())).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    /// The ids whose text may be `text`, in order: those of its hash.
+    fn like(&self, text: &str) -> impl Iterator<Item = usize> + '_ {
+        let hash = Self::hash(text);
+        let first = self.0.partition_point(|&(at, _)| at < hash);
+        (self.0[first..].iter())
+            .take_while(move |&&(at, _)| at == hash)
+            .map(|&(_, id)| id)
+    }
 }
 
 /// How an archive's file holds its zlib stream ([`Install::layout`]).
@@ -447,26 +480,25 @@ impl Install {
             }
         }
 
-        entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        // Stable: the folders and most of their entries come sorted, which it makes use of.
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
         for (i, entry) in entries.iter().enumerate() {
             archives[entry.archive].entries.push(i);
         }
         // Ids are in path order: of paths equal but for case, the first in path order leads.
-        let mut by_path: Vec<usize> = (0..entries.len()).collect();
-        let lower_path = |&i: &usize| &*entries[i].path;
-        by_path.sort_unstable_by(|a, b| {
-            cmp_ignore_ascii_case(lower_path(a), lower_path(b)).then(a.cmp(b))
-        });
-        let mut repeated = Vec::new();
-        by_path.dedup_by(|later, first| {
-            let same = entries[*later]
-                .path
-                .eq_ignore_ascii_case(&entries[*first].path);
-            if same {
-                repeated.push(*later);
-            }
-            same
-        });
+        let by_path = Folded::of(entries.iter().map(Entry::path));
+        let mut repeated: Vec<usize> = (by_path.0.chunk_by(|a, b| a.0 == b.0))
+            .filter(|same| same.len() > 1)
+            .flat_map(|same| {
+                same.iter().enumerate().filter_map(|(n, &(_, id))| {
+                    let path = entries[id].path();
+                    let mut before = same[..n].iter();
+                    before
+                        .any(|&(_, first)| entries[first].path().eq_ignore_ascii_case(path))
+                        .then_some(id)
+                })
+            })
+            .collect();
         repeated.sort_unstable();
         let duplicate_paths: Vec<String> = (repeated.iter())
             .map(|&i| entries[i].path.to_string())
@@ -512,6 +544,7 @@ impl Install {
             duplicate_paths,
             archives_inflated: AtomicU64::new(0),
             inflated_bytes: AtomicU64::new(0),
+            models: Library::default(),
         })
     }
 
@@ -521,6 +554,10 @@ impl Install {
 
     pub fn options(&self) -> &InstallOptions {
         &self.options
+    }
+
+    pub(crate) fn models(&self) -> &Library {
+        &self.models
     }
 
     /// Number of entries.
@@ -542,9 +579,9 @@ impl Install {
     /// `./` or `/` is dropped.
     pub fn entry(&self, path: &str) -> Option<&Entry> {
         let path = normalize_path(path);
-        let found = (self.by_path)
-            .binary_search_by(|&i| cmp_ignore_ascii_case(&self.entries[i].path, &path));
-        found.ok().map(|at| &self.entries[self.by_path[at]])
+        (self.by_path.like(&path))
+            .map(|id| &self.entries[id])
+            .find(|entry| entry.path.eq_ignore_ascii_case(&path))
     }
 
     /// Entries whose path matches a glob, in path order. Matching ignores case and `*` also
@@ -559,28 +596,24 @@ impl Install {
                 source,
             })?
             .compile_matcher();
-        Ok(self
-            .entries
-            .iter()
-            .filter(move |entry| matcher.is_match(&*entry.path)))
+        // Most entries fall at the text before the first wildcard, without the matcher.
+        let fixed = pattern.split(['*', '?', '[', '{', '\\']).next();
+        let fixed = fixed.unwrap_or_default().as_bytes().to_owned();
+        Ok(self.entries.iter().filter(move |entry| {
+            let start = entry.path.as_bytes().get(..fixed.len());
+            start.is_some_and(|start| start.eq_ignore_ascii_case(&fixed))
+                && matcher.is_match(&*entry.path)
+        }))
     }
 
     /// Entries whose file name is `name` (a bare name such as `foo.blueprint`; ASCII case is
     /// ignored), wherever they sit, in path order.
     pub fn entries_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Entry> {
-        let ids = self.by_name.get_or_init(|| {
-            let mut ids: Vec<usize> = (0..self.entries.len()).collect();
-            // Ids are in path order, so they order entries of the same name by path.
-            let name = |&i: &usize| self.entries[i].name();
-            ids.sort_unstable_by(|a, b| cmp_ignore_ascii_case(name(a), name(b)).then(a.cmp(b)));
-            ids
-        });
-        let first =
-            ids.partition_point(|&i| cmp_ignore_ascii_case(self.entries[i].name(), name).is_lt());
-        ids[first..]
-            .iter()
-            .map(|&i| &self.entries[i])
-            .take_while(move |entry| entry.name().eq_ignore_ascii_case(name))
+        let ids = (self.by_name).get_or_init(|| Folded::of(self.entries.iter().map(Entry::name)));
+        // Ids are in path order, and so are the entries of one name.
+        (ids.like(name))
+            .map(|id| &self.entries[id])
+            .filter(move |entry| entry.name().eq_ignore_ascii_case(name))
     }
 
     /// Entries listed by the index of directory `dir` (its direct files), in path order; case is
@@ -1015,12 +1048,6 @@ fn archive_file_name(number: u32) -> String {
 
 fn archive_path(dir: &str, number: u32) -> String {
     join(dir, &archive_file_name(number))
-}
-
-/// Orders like comparing the ASCII-lowercased strings.
-fn cmp_ignore_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
-    let a = a.bytes().map(|byte| byte.to_ascii_lowercase());
-    a.cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
 /// Lookup key: `\` to `/`, no leading `./` or `/`, ASCII-lowercase.

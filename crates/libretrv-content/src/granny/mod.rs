@@ -6,13 +6,15 @@ pub mod bitknit;
 pub mod curve;
 pub mod file;
 pub mod gsf;
+mod library;
 pub mod oodle1;
 
 use thiserror::Error;
 
-pub use anim::{Animation, Bone, Matrix, Skeleton, TextEvent, TransformTrack};
+pub use anim::{Animation, Bone, Matrix, Motion, Skeleton, TextEvent, TransformTrack};
 pub use curve::{Channel, Curve};
 pub use file::{Field, GrannyFile, Kind, Member, Object, Ref};
+pub(crate) use library::Library;
 
 /// Caps on what a file may make the reader do (the install's largest `.gr2` is well under
 /// each).

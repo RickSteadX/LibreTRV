@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 
 use crate::Install;
-use crate::granny::{self, Animation, GrannyFile};
 
 use super::swing::class_rig;
 use super::{Prefabs, prefab_key};
@@ -87,17 +86,11 @@ impl CreatureShots {
                 continue;
             };
             for (ability, shooter) in shooters {
-                let files = granny::gsf::state_files(&rig.sources, &shooter.state);
+                let files = rig.set.files(&shooter.state);
                 let Some((_, file)) = files.first() else {
                     continue;
                 };
-                let Ok(data) = install.read(file) else {
-                    continue;
-                };
-                let Some(animation) = GrannyFile::parse(&data)
-                    .ok()
-                    .and_then(|file| Animation::read(&file).ok())
-                else {
+                let Ok(animation) = install.animation(file) else {
                     continue;
                 };
                 let bone = rig.skeleton.bone(&shooter.bone);

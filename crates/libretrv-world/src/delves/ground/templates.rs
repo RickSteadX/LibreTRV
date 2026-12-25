@@ -446,8 +446,15 @@ impl Grid {
         let mut palette: Vec<(u16, u32)> = Vec::new();
         let mut ids: HashMap<(u16, u32), u16> = HashMap::new();
         let mut cells = Vec::with_capacity(CELLS);
+        // Most cells hold what the one before them does.
+        let (mut before, mut id) = (None, 0);
         for cell in self.cells {
-            let id = match cell {
+            if cell == before {
+                cells.push(id);
+                continue;
+            }
+            before = cell;
+            id = match cell {
                 None => 0,
                 Some(pair) => match ids.get(&pair) {
                     Some(&id) => id,

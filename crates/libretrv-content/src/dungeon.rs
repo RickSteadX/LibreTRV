@@ -30,7 +30,8 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
-use crate::blueprint::{self, Blueprint, BlueprintError, BoundingBox};
+use crate::blueprint::{self, Blueprint, BlueprintEntity, BlueprintError, BoundingBox};
+use crate::share::share_out;
 
 /// A plug: the cell where a piece joins a socket of its number.
 pub const PLUG: u16 = 57;
@@ -355,21 +356,54 @@ fn joint(voxel: &blueprint::Voxel) -> Joint {
     }
 }
 
+/// A blueprint's records by place. A walk over its voxels, which are in the same order, passes
+/// each record once.
+struct Records<'a> {
+    /// By (y, z, x), the voxels' order in a file.
+    by: Vec<([i32; 3], &'a [u8])>,
+    /// How many lie before the voxel asked for last.
+    at: usize,
+}
+
+impl<'a> Records<'a> {
+    fn of(entities: &'a [BlueprintEntity]) -> Self {
+        let records = entities.iter().rev();
+        let mut by: Vec<_> = (records.map(|e| (Self::key(e.pos), e.data.as_slice()))).collect();
+        // Of two at one place the later in the file stands.
+        by.sort_by_key(|&(key, _)| key);
+        by.dedup_by_key(|&mut (key, _)| key);
+        Self { by, at: 0 }
+    }
+
+    fn key([x, y, z]: [i32; 3]) -> [i32; 3] {
+        [y, z, x]
+    }
+
+    /// The record on the cell `pos`.
+    fn on(&mut self, pos: [i32; 3]) -> Option<&'a [u8]> {
+        let key = Self::key(pos);
+        if self.at > 0 && self.by[self.at - 1].0 >= key {
+            self.at = self.by.partition_point(|&(at, _)| at < key);
+        }
+        while self.by.get(self.at).is_some_and(|&(at, _)| at < key) {
+            self.at += 1;
+        }
+        let &(at, record) = self.by.get(self.at)?;
+        (at == key).then_some(record)
+    }
+}
+
 /// A piece's cells and carves from its blueprint: every voxel but the special ones and the
 /// anchors left out ([`LEFT_OUT_ANCHORS`]), a switchable portal's kept aside. Also its
 /// objects, the records that name a prefab and stand on no cell kept.
 #[must_use]
 pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
-    let anchors: BTreeMap<[i32; 3], &[u8]> = blueprint
-        .entities
-        .iter()
-        .map(|e| (e.pos, e.data.as_slice()))
-        .collect();
+    let mut records = Records::of(&blueprint.entities);
     let mut turns = BTreeMap::new();
     let mut standing = BTreeSet::new();
     let mut out = PieceCells::default();
     for voxel in &blueprint.voxels {
-        let record = anchors.get(&voxel.pos);
+        let record = records.on(voxel.pos);
         let cell = PieceCell {
             pos: voxel.pos,
             kind: voxel.block_type,
@@ -421,57 +455,81 @@ pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
 
 /// A piece's shape from its blueprint.
 pub fn piece_shape(name: &str, path: &Path, blueprint: &Blueprint) -> Result<PieceShape, KitError> {
-    let mut plug = None;
-    let mut sockets = Vec::new();
-    let mut tags = Vec::new();
+    let mut shaping = Shaping::of(&blueprint.entities);
     for voxel in &blueprint.voxels {
+        shaping.take(voxel);
+    }
+    shaping.shape(name, path)
+}
+
+/// A piece's shape in the making: its joints, and the box and the count of what [`piece_cells`]
+/// gives, without the cells.
+struct Shaping<'a> {
+    plug: Option<Joint>,
+    sockets: Vec<Joint>,
+    tags: Vec<Joint>,
+    low: [i32; 3],
+    high: [i32; 3],
+    cells: usize,
+    records: Records<'a>,
+}
+
+impl<'a> Shaping<'a> {
+    fn of(entities: &'a [BlueprintEntity]) -> Self {
+        Self {
+            plug: None,
+            sockets: Vec::new(),
+            tags: Vec::new(),
+            low: [i32::MAX; 3],
+            high: [i32::MIN; 3],
+            cells: 0,
+            records: Records::of(entities),
+        }
+    }
+
+    /// Adds the next voxel.
+    fn take(&mut self, voxel: &blueprint::Voxel) {
         match voxel.block_type {
-            PLUG if plug.is_none() => plug = Some(joint(voxel)),
-            SOCKET => sockets.push(joint(voxel)),
-            TAG | TAG_OTHER => tags.push(joint(voxel)),
-            _ => {}
+            PLUG if self.plug.is_none() => self.plug = Some(joint(voxel)),
+            PLUG => return,
+            SOCKET => self.sockets.push(joint(voxel)),
+            TAG | TAG_OTHER => self.tags.push(joint(voxel)),
+            CARVE => {}
+            kind if self.records.on(voxel.pos).is_some() && LEFT_OUT_ANCHORS.contains(&kind) => {
+                return;
+            }
+            _ => self.cells += 1,
         }
-    }
-    let plug = plug.ok_or_else(|| KitError::NoPlug(name.to_owned()))?;
-    let cells = piece_cells(blueprint);
-    let collisions = tags
-        .iter()
-        .filter_map(|tag| match tag.number {
-            n if n == COLLISION_SMALL.0 => Some((tag.pos, COLLISION_SMALL.1)),
-            n if n == COLLISION_LARGE.0 => Some((tag.pos, COLLISION_LARGE.1)),
-            _ => None,
-        })
-        .collect();
-    let mut low = plug.pos;
-    let mut high = plug.pos;
-    let mut grow = |p: [i32; 3]| {
         for axis in 0..3 {
-            low[axis] = low[axis].min(p[axis]);
-            high[axis] = high[axis].max(p[axis]);
+            self.low[axis] = self.low[axis].min(voxel.pos[axis]);
+            self.high[axis] = self.high[axis].max(voxel.pos[axis]);
         }
-    };
-    for cell in &cells.cells {
-        grow(cell.pos);
     }
-    for carve in &cells.carves {
-        grow(*carve);
+
+    /// The shape of the voxels taken.
+    fn shape(self, name: &str, path: &Path) -> Result<PieceShape, KitError> {
+        let plug = (self.plug).ok_or_else(|| KitError::NoPlug(name.to_owned()))?;
+        let collisions = (self.tags.iter())
+            .filter_map(|tag| match tag.number {
+                n if n == COLLISION_SMALL.0 => Some((tag.pos, COLLISION_SMALL.1)),
+                n if n == COLLISION_LARGE.0 => Some((tag.pos, COLLISION_LARGE.1)),
+                _ => None,
+            })
+            .collect();
+        Ok(PieceShape {
+            name: name.to_owned(),
+            path: path.to_owned(),
+            plug,
+            sockets: self.sockets,
+            tags: self.tags,
+            bounds: BoundingBox {
+                min: self.low,
+                max: self.high,
+            },
+            collisions,
+            cells: self.cells,
+        })
     }
-    for joint in sockets.iter().chain(&tags) {
-        grow(joint.pos);
-    }
-    Ok(PieceShape {
-        name: name.to_owned(),
-        path: path.to_owned(),
-        plug,
-        sockets,
-        tags,
-        bounds: BoundingBox {
-            min: low,
-            max: high,
-        },
-        collisions,
-        cells: cells.cells.len(),
-    })
 }
 
 /// A kit's type, one of the two the client's generator uses.
@@ -591,26 +649,52 @@ fn read_blueprint(path: &Path, name: &str, limits: &KitLimits) -> Result<Bluepri
         name: name.to_owned(),
         source,
     })?;
-    if blueprint.voxels.len() > limits.max_piece_voxels {
+    check_size(blueprint.voxels.len(), blueprint.bounds, limits)?;
+    Ok(blueprint)
+}
+
+/// [`KitError::TooLarge`] for a piece of `voxels` voxels in `bounds` past `limits`.
+fn check_size(
+    voxels: usize,
+    bounds: Option<BoundingBox>,
+    limits: &KitLimits,
+) -> Result<(), KitError> {
+    if voxels > limits.max_piece_voxels {
         return Err(KitError::TooLarge {
             what: "piece voxels",
-            size: blueprint.voxels.len() as u64,
+            size: voxels as u64,
             limit: limits.max_piece_voxels as u64,
         });
     }
-    if let Some(bounds) = blueprint.bounds
-        && bounds
-            .size()
-            .iter()
-            .any(|&side| side > limits.max_piece_extent)
-    {
+    let longest = bounds.map_or(0, |bounds| bounds.size().into_iter().max().unwrap_or(0));
+    if longest > limits.max_piece_extent {
         return Err(KitError::TooLarge {
             what: "piece extent",
-            size: bounds.size().into_iter().max().unwrap_or(0),
+            size: longest,
             limit: limits.max_piece_extent,
         });
     }
-    Ok(blueprint)
+    Ok(())
+}
+
+/// The [`piece_shape`] of the blueprint file at `path`, its voxels walked and not kept.
+fn read_shape(path: &Path, name: &str, limits: &KitLimits) -> Result<PieceShape, KitError> {
+    let data = read_bounded(path, limits.max_blueprint_bytes, "piece file")?;
+    let unread = |source| KitError::Blueprint {
+        name: name.to_owned(),
+        source,
+    };
+    if blueprint::version(&data).map_err(unread)? != 5 {
+        return piece_shape(name, path, &read_blueprint(path, name, limits)?);
+    }
+    let payload = blueprint::v5_payload(&data).map_err(unread)?;
+    let Some(packed) = blueprint::Packed::read(&payload).map_err(unread)? else {
+        return Err(KitError::NoPlug(name.to_owned()));
+    };
+    check_size(packed.len(), Some(packed.bounds), limits)?;
+    let mut shaping = Shaping::of(&packed.entities);
+    (packed.walk(|voxel| shaping.take(&voxel))).map_err(unread)?;
+    shaping.shape(name, path)
 }
 
 /// Reads the kits in `folder`: one per `.dungeon` file, named after the folder, or after the
@@ -711,8 +795,7 @@ fn read_piece(files: &Files, piece: &str, limits: &KitLimits) -> Result<Arc<Piec
     let path = files
         .get(&file_name)
         .ok_or_else(|| format!("no file {file_name}"))?;
-    read_blueprint(path, piece, limits)
-        .and_then(|blueprint| piece_shape(piece, path, &blueprint))
+    read_shape(path, piece, limits)
         .map(Arc::new)
         .map_err(|error| error.to_string())
 }
@@ -784,12 +867,13 @@ pub fn load_kits(root: &Path, limits: &KitLimits) -> Result<KitsRead, KitError> 
     folders.sort();
     let mut kits = Vec::new();
     let mut failed = Vec::new();
-    for folder in folders {
+    let read = share_out(&folders, |folder| load_kit(folder, limits));
+    for (folder, read) in folders.into_iter().zip(read) {
         let under = folder.strip_prefix(root).unwrap_or(&folder).iter();
         let under: Vec<String> = under
             .map(|part| part.to_string_lossy().to_ascii_lowercase())
             .collect();
-        match load_kit(&folder, limits) {
+        match read {
             Ok(read) => {
                 for kit in read {
                     match kit {
@@ -857,10 +941,13 @@ pub fn load_archive(
         }
     }
     folders.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    let read = share_out(&folders, |(base, _, files, manifests)| {
+        let stems = *manifests > 1 || above.contains(base);
+        read_kits(base, files, stems, limits)
+    });
     let (mut kits, mut names) = (Vec::new(), HashSet::new());
-    for (base, folder, files, manifests) in folders {
-        let stems = manifests > 1 || above.contains(&base);
-        for kit in read_kits(&base, &files, stems, limits) {
+    for ((base, folder, ..), read) in folders.into_iter().zip(read) {
+        for kit in read {
             match kit {
                 Ok(kit) if !names.insert(kit.name.clone()) => {
                     failed.push((folder.clone(), KitError::Name(kit.name)));
@@ -945,8 +1032,7 @@ pub fn load_lairs(folder: &Path, limits: &KitLimits) -> Result<KitsRead, KitErro
     let mut kits = Vec::new();
     let mut failed = Vec::new();
     for (name, path) in lairs {
-        let shape = read_blueprint(path, name, limits)
-            .and_then(|blueprint| piece_shape(name, path, &blueprint));
+        let shape = read_shape(path, name, limits);
         match shape {
             Ok(shape) if shape.plug.number == 0 => kits.push(lair_kit(shape)),
             Ok(_) => failed.push((path.clone(), KitError::NoRoot)),
@@ -964,8 +1050,7 @@ pub fn load_lone(path: &Path, limits: &KitLimits) -> Result<Kit, KitError> {
         return Err(KitError::Name(stem.to_string_lossy().into_owned()));
     };
     let name = name.to_ascii_lowercase();
-    let blueprint = read_blueprint(path, &name, limits)?;
-    let shape = piece_shape(&name, path, &blueprint)?;
+    let shape = read_shape(path, &name, limits)?;
     if shape.plug.number != 0 {
         return Err(KitError::NoRoot);
     }
@@ -1050,8 +1135,7 @@ pub fn load_rooted(folder: &Path, root: &str, limits: &KitLimits) -> Result<Kit,
     let mut pieces = Vec::new();
     let mut skipped = Vec::new();
     for (name, path) in blueprints {
-        let shape = read_blueprint(path, name, limits)
-            .and_then(|blueprint| piece_shape(name, path, &blueprint));
+        let shape = read_shape(path, name, limits);
         match shape {
             Ok(shape) if shape.plug.number == 0 && name != root => {}
             Ok(shape) => pieces.push(KitPiece {

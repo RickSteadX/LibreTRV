@@ -92,14 +92,25 @@ impl Channel {
         }
     }
 
+    /// The value that changes nothing, as a [`Sample`].
     #[must_use]
-    pub fn identity(self) -> Vec<f32> {
+    pub fn identity(self) -> Sample {
         match self {
-            Self::Position => vec![0.0; 3],
-            Self::Orientation => vec![0.0, 0.0, 0.0, 1.0],
-            Self::ScaleShear => vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            Self::Position => [0.0; 9],
+            Self::Orientation => [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            Self::ScaleShear => [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
         }
     }
+}
+
+/// A curve's value: the values of its channel's dimension, then zeros.
+pub type Sample = [f32; 9];
+
+/// `values`, of a channel's dimension, as a [`Sample`].
+fn padded(values: &[f32]) -> Sample {
+    let mut sample = [0.0; 9];
+    sample[..values.len()].copy_from_slice(values);
+    sample
 }
 
 /// A decoded curve.
@@ -388,16 +399,16 @@ impl Curve {
 
     /// The value at time `t` (seconds), clamped to the curve's knots.
     #[must_use]
-    pub fn sample(&self, t: f32, channel: Channel) -> Vec<f32> {
+    pub fn sample(&self, t: f32, channel: Channel) -> Sample {
         let dim = channel.dimension();
         let (degree, knots, controls) = match self {
             Self::Identity => return channel.identity(),
-            Self::Constant(v) => return v.clone(),
+            Self::Constant(v) => return padded(v),
             Self::Spline {
                 degree,
                 knots,
                 controls,
-            } => (*degree, knots, controls),
+            } => ((*degree).min(2), knots, controls),
         };
         let n = knots.len();
         let last = knots[n - 1];
@@ -413,44 +424,50 @@ impl Curve {
         };
         let i = isize::try_from(i).unwrap_or(0);
         let k = |j: isize| knots[at(i + j)];
-        let mut p: Vec<Vec<f32>> = (-(isize::from(degree))..=0)
-            .map(|j| controls[at(i + j) * dim..at(i + j) * dim + dim].to_vec())
-            .collect();
+        // The degree + 1 controls blended, in order.
+        let mut p = [[0.0f32; 9]; 3];
+        let p = &mut p[..=usize::from(degree)];
+        for (q, j) in p.iter_mut().zip(-isize::from(degree)..=0) {
+            let from = at(i + j) * dim;
+            *q = padded(&controls[from..from + dim]);
+        }
         if channel == Channel::Orientation {
             // One hemisphere: each control turned towards the one before it, as aligned
             // (FUN_1400ba020).
             for j in 1..p.len() {
-                let dot: f32 = p[j].iter().zip(&p[j - 1]).map(|(a, b)| a * b).sum();
+                let dot: f32 = (p[j][..dim].iter().zip(&p[j - 1]))
+                    .map(|(a, b)| a * b)
+                    .sum();
                 if dot < 0.0 {
                     p[j].iter_mut().for_each(|v| *v = -*v);
                 }
             }
         }
         let ratio = |num: f32, den: f32| if den == 0.0 { 0.0 } else { num / den };
-        let weights: Vec<f32> = match degree {
-            0 => vec![1.0],
+        let weights = match degree {
+            0 => [1.0, 0.0, 0.0],
             1 => {
                 let f = ratio(t - k(-1), k(0) - k(-1));
-                vec![1.0 - f, f]
+                [1.0 - f, f, 0.0]
             }
             _ => {
                 let a = ratio(t - k(-2), k(0) - k(-2));
                 let b = ratio(t - k(-1), k(0) - k(-1));
                 let w = a + b - a * b;
                 let c = ratio(t - k(-1), k(1) - k(-1)) * b;
-                vec![1.0 - w, w - c, c]
+                [1.0 - w, w - c, c]
             }
         };
-        let mut out = vec![0.0f32; dim];
-        for (w, q) in weights.iter().zip(&p) {
-            for (o, v) in out.iter_mut().zip(q.iter()) {
+        let mut out = [0.0f32; 9];
+        for (w, q) in weights.iter().zip(p.iter()) {
+            for (o, v) in out[..dim].iter_mut().zip(q) {
                 *o += w * v;
             }
         }
         if channel == Channel::Orientation {
-            let len = out.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let len = out[..dim].iter().map(|v| v * v).sum::<f32>().sqrt();
             if len > 0.0 {
-                for v in &mut out {
+                for v in &mut out[..dim] {
                     *v /= len;
                 }
             } else {
@@ -506,8 +523,8 @@ mod tests {
         let v = c.sample(0.5, Channel::Position);
         assert!((v[0] - 0.5).abs() < 1e-6 && (v[1] - 1.0).abs() < 1e-6);
         // Clamped at both ends.
-        assert_eq!(c.sample(-1.0, Channel::Position), vec![0.0, 0.0, 0.0]);
-        assert_eq!(c.sample(9.0, Channel::Position), vec![3.0, 3.0, 3.0]);
+        assert_eq!(c.sample(-1.0, Channel::Position), padded(&[0.0, 0.0, 0.0]));
+        assert_eq!(c.sample(9.0, Channel::Position), padded(&[3.0, 3.0, 3.0]));
     }
 
     #[test]

@@ -1,9 +1,9 @@
 //! A class's animation set (`models/<set>.gsf`, a Granny file of stored sections): which
 //! animation files a state of its state machine plays.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::{GrannyError, GrannyFile, Kind, Object};
+use super::{GrannyError, GrannyFile, Kind, Object, Ref};
 
 /// How deep the state machine is walked (the install's deepest is under 20).
 const MAX_DEPTH: usize = 48;
@@ -17,6 +17,65 @@ pub struct Source {
     pub path: Vec<String>,
     /// The install path of its file (`models/<name>.gr2`).
     pub file: String,
+}
+
+/// An animation set with its sources and its nodes by name, so that finding a state does not walk
+/// the state machine again.
+#[derive(Debug)]
+pub struct AnimationSet {
+    file: GrannyFile,
+    /// Its animation sources ([`sources`]).
+    pub sources: Vec<Source>,
+    /// Its nodes by ASCII-lowercased name.
+    nodes: HashMap<String, Named>,
+    /// What stopped the walk over the nodes, when it did not reach them all.
+    cut: Option<GrannyError>,
+}
+
+/// The type and place of the first node of a name, in tree order.
+#[derive(Debug)]
+struct Named {
+    first: (Ref, Ref),
+    /// The first whose parent is the `Ability` state machine.
+    ability: Option<(Ref, Ref)>,
+}
+
+impl AnimationSet {
+    /// Reads the set in `file`.
+    pub fn read(file: GrannyFile) -> Result<Self, GrannyError> {
+        let sources = sources(&file)?;
+        let mut nodes = HashMap::new();
+        let machine = file
+            .root_object()
+            .expect("StateMachine", Kind::VariantReference)?
+            .as_variant()?
+            .ok_or(GrannyError::Missing("StateMachine"))?;
+        let cut = index(&machine, "", 0, &mut nodes, &mut 0).err();
+        Ok(Self {
+            file,
+            sources,
+            nodes,
+            cut,
+        })
+    }
+
+    /// What the state `state` plays ([`state_files`]).
+    #[must_use]
+    pub fn files(&self, state: &str) -> Vec<(String, String)> {
+        state_files(&self.sources, state)
+    }
+
+    /// The node of the state `state` in the set's state machine: under `Ability`, else anywhere
+    /// (as [`state_files`] finds it); `None` when the set lacks it.
+    fn state(&self, state: &str) -> Result<Option<Object<'_>>, GrannyError> {
+        let named = self.nodes.get(&state.to_ascii_lowercase());
+        let at = match (named.and_then(|named| named.ability), &self.cut) {
+            (Some(at), _) => Some(at),
+            (None, Some(cut)) => return Err(cut.clone()),
+            (None, None) => named.map(|named| named.first),
+        };
+        Ok(at.map(|(ty, at)| self.file.object(ty, at)))
+    }
 }
 
 /// Every animation-source node of a `.gsf`, in tree order.
@@ -163,8 +222,8 @@ pub struct StateCycle {
 
 /// The cycle of the state `state` (as [`state_files`] finds it: under `Ability`, else anywhere),
 /// `None` when it is no state machine of variants (a single animation).
-pub fn state_cycle(file: &GrannyFile, state: &str) -> Result<Option<StateCycle>, GrannyError> {
-    let Some(node) = state_node(file, state)? else {
+pub fn state_cycle(set: &AnimationSet, state: &str) -> Result<Option<StateCycle>, GrannyError> {
+    let Some(node) = set.state(state)? else {
         return Ok(None);
     };
     let Some(machine) = node.field("state_machineToken")? else {
@@ -239,8 +298,8 @@ pub fn state_cycle(file: &GrannyFile, state: &str) -> Result<Option<StateCycle>,
 /// `TimeScale` is the graph's own `Attack Rate` input. In the sets, the swings' graphs do. The
 /// knight's `melee_slam` takes its pose straight from its animation and plays at speed 1, as the
 /// real client showed.
-pub fn scaled_variants(file: &GrannyFile, state: &str) -> Result<BTreeSet<String>, GrannyError> {
-    let Some(node) = state_node(file, state)? else {
+pub fn scaled_variants(set: &AnimationSet, state: &str) -> Result<BTreeSet<String>, GrannyError> {
+    let Some(node) = set.state(state)? else {
         return Ok(BTreeSet::new());
     };
     let variants = if node.field("state_machineToken")?.is_some() {
@@ -280,8 +339,8 @@ pub fn scaled_variants(file: &GrannyFile, state: &str) -> Result<BTreeSet<String
 /// The node the state `state` (found as [`state_cycle`] finds it) goes on to when its animation
 /// ends. That's its `tr_onloop`'s end node, as the chloromancer bulb's `spin_begin` goes to
 /// `spin_cycle`. `None` when it has none, and so loops.
-pub fn on_loop(file: &GrannyFile, state: &str) -> Result<Option<String>, GrannyError> {
-    match state_node(file, state)? {
+pub fn on_loop(set: &AnimationSet, state: &str) -> Result<Option<String>, GrannyError> {
+    match set.state(state)? {
         Some(node) => looped(&node),
         None => Ok(None),
     }
@@ -291,8 +350,8 @@ pub fn on_loop(file: &GrannyFile, state: &str) -> Result<Option<String>, GrannyE
 /// That is its `StartState`, then each one's `tr_onloop` end within it, until one comes again
 /// or has none, which loops. In the Dreadnought's set, its `leap_prep_begin` starts at its own
 /// `leap_prep_begin`, then `leap_prep_cycle`. Empty for a state that is no state machine.
-pub fn entered(file: &GrannyFile, state: &str) -> Result<Vec<String>, GrannyError> {
-    let Some(node) = state_node(file, state)? else {
+pub fn entered(set: &AnimationSet, state: &str) -> Result<Vec<String>, GrannyError> {
+    let Some(node) = set.state(state)? else {
         return Ok(Vec::new());
     };
     let machine = node
@@ -339,8 +398,8 @@ fn looped(node: &Object<'_>) -> Result<Option<String>, GrannyError> {
 /// hands on. That is the node its `Ability` output comes from, through the nodes between. In
 /// the sets, the Spike Walker's `move_forward` shows its walk or its run by its `Aggro`, and
 /// hands on its walk's events either way. `None` when that output reaches no source.
-pub fn event_source(file: &GrannyFile, state: &str) -> Result<Option<String>, GrannyError> {
-    let mut at = state_node(file, state)?;
+pub fn event_source(set: &AnimationSet, state: &str) -> Result<Option<String>, GrannyError> {
+    let mut at = set.state(state)?;
     for _ in 0..MAX_DEPTH {
         let Some(node) = at.take() else { break };
         if node.field("anim_sourceToken")?.is_some() {
@@ -359,22 +418,6 @@ pub fn event_source(file: &GrannyFile, state: &str) -> Result<Option<String>, Gr
         }
     }
     Ok(None)
-}
-
-/// The node of the state `state` in the set's state machine: under `Ability`, else anywhere (as
-/// [`state_files`] finds it); `None` when the set lacks it.
-fn state_node<'a>(file: &'a GrannyFile, state: &str) -> Result<Option<Object<'a>>, GrannyError> {
-    let machine = file
-        .root_object()
-        .expect("StateMachine", Kind::VariantReference)?
-        .as_variant()?
-        .ok_or(GrannyError::Missing("StateMachine"))?;
-    let mut visited = 0usize;
-    if let Some(node) = find(&machine, state, Some("Ability"), "", 0, &mut visited)? {
-        return Ok(Some(node));
-    }
-    visited = 0;
-    find(&machine, state, None, "", 0, &mut visited)
 }
 
 /// Reads a node's input edges, each with its name, the node it comes from and the edge index in
@@ -407,30 +450,31 @@ fn edges(node: &Object<'_>) -> Result<Vec<(String, Option<String>, i32)>, Granny
     Ok(out)
 }
 
-/// The node named `state`, whatever its case ([`state_files`]), whose parent is named `parent`
-/// (any parent for `None`).
-fn find<'a>(
-    node: &Object<'a>,
-    state: &str,
-    parent: Option<&str>,
+/// Notes `node` and those under it in `nodes`; `above` is its parent's name.
+fn index(
+    node: &Object<'_>,
     above: &str,
     depth: usize,
+    nodes: &mut HashMap<String, Named>,
     visited: &mut usize,
-) -> Result<Option<Object<'a>>, GrannyError> {
+) -> Result<(), GrannyError> {
     *visited += 1;
     if *visited > MAX_NODES || depth > MAX_DEPTH {
         return Err(GrannyError::Limit("state machine size"));
     }
     let name = name_of(node)?.unwrap_or_default();
-    if name.eq_ignore_ascii_case(state) && parent.is_none_or(|parent| parent == above) {
-        return Ok(Some(*node));
+    let place = (node.ty, node.at);
+    let named = nodes.entry(name.to_ascii_lowercase()).or_insert(Named {
+        first: place,
+        ability: None,
+    });
+    if above == "Ability" {
+        named.ability.get_or_insert(place);
     }
     for child in children(node)? {
-        if let Some(found) = find(&child, state, parent, &name, depth + 1, visited)? {
-            return Ok(Some(found));
-        }
+        index(&child, &name, depth + 1, nodes, visited)?;
     }
-    Ok(None)
+    Ok(())
 }
 
 /// A node's name (`nodeToken.Name`).
@@ -490,8 +534,8 @@ fn transitions<'a>(node: &Object<'a>) -> Result<Vec<(String, Object<'a>)>, Grann
         let tag = transition
             .fields()?
             .first()
-            .map(|field| field.member.name.clone())
-            .unwrap_or_default();
+            .map_or("", |field| field.member.name)
+            .to_owned();
         out.push((tag, transition));
     }
     Ok(out)

@@ -50,6 +50,7 @@ pub mod inflate;
 pub mod kiwi;
 pub mod pack;
 mod reader;
+pub mod share;
 pub mod tables;
 pub mod varint;
 

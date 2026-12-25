@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use libretrv_content::blueprint::{self, Blueprint};
+use libretrv_content::share::share_out;
 use serde::Deserialize;
 
 use super::Contract;
@@ -115,13 +116,11 @@ pub fn read(root: &Path, data: &RoomsData, contract: &Contract) -> Result<Archiv
             wants.insert(name, (class, weight));
         }
     }
-    let mut shapes = Vec::with_capacity(names.len());
-    let mut read: HashMap<&str, Arc<Template>> = HashMap::new();
-    for name in &names {
+    // Each room's anchors, and the room when it is drawn.
+    let rooms = share_out(&names, |name| {
         let file = load(&folder, name, data)?;
         let Some(&(class, weight)) = wants.get(name.as_str()) else {
-            shapes.push(anchors_of(&file, data));
-            continue;
+            return Ok((anchors_of(&file, data), None));
         };
         let mut template = room(name, &file, data, contract, class)?;
         let one_side = template.faces.len() == 1 && template.faces[0].is_side();
@@ -136,8 +135,14 @@ pub fn read(root: &Path, data: &RoomsData, contract: &Contract) -> Result<Archiv
             _ => {}
         }
         template.weight = weight;
-        shapes.push(template.anchors.clone());
-        read.insert(name, Arc::new(template));
+        Ok((template.anchors.clone(), Some(template)))
+    });
+    let mut shapes = Vec::with_capacity(names.len());
+    let mut read: HashMap<&str, Arc<Template>> = HashMap::new();
+    for (name, room) in names.iter().zip(rooms) {
+        let (anchors, template) = room?;
+        shapes.push(anchors);
+        read.extend(template.map(|template| (name.as_str(), Arc::new(template))));
     }
     let mut sets = Vec::with_capacity(data.sets.len());
     for row in &data.sets {
@@ -262,7 +267,10 @@ fn room(
     let mut grid = Grid::new();
     let mut anchors = Vec::new();
     let mut seeds = Vec::new();
-    let mut cells: HashMap<[i32; 3], u16> = HashMap::with_capacity(file.voxels.len());
+    // What stands under each record, a carve where nothing does.
+    let mut under: HashMap<[i32; 3], u16> = (file.entities.iter())
+        .map(|entity| (entity.pos, data.carve))
+        .collect();
     for voxel in &file.voxels {
         let p = [
             voxel.pos[0] + s[0],
@@ -273,7 +281,11 @@ fn room(
             return Err(format!("{name}: a cell outside −1..=64"));
         }
         let kind = voxel.block_type;
-        cells.insert(p, kind);
+        if !under.is_empty()
+            && let Some(under) = under.get_mut(&voxel.pos)
+        {
+            *under = kind;
+        }
         if kind == data.anchors.kind {
             let code = voxel.colour.b;
             if let Some(tag) = tag_of(data, code) {
@@ -302,8 +314,8 @@ fn room(
             entity.pos[1] + s[1],
             entity.pos[2] + s[2],
         ];
-        let kind = cells.get(&p).copied();
-        if kind.is_some_and(|kind| kind != data.anchors.kind && kind != data.carve) {
+        let kind = under[&entity.pos];
+        if kind != data.anchors.kind && kind != data.carve {
             grid.bodies.insert(p, Arc::from(entity.data.as_slice()));
         }
     }

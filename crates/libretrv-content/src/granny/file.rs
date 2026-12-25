@@ -1,8 +1,6 @@
 //! A Granny 2 file: its header, its sections (decompressed), the pointer fixups between them, and
 //! a view of its objects through the type definitions the file carries.
 
-use std::collections::BTreeMap;
-
 use super::{GrannyError, Limits, bitknit};
 
 /// The little-endian, 32-bit pointer magic (every `.gr2` and `.gsf` of the install; the
@@ -99,11 +97,11 @@ impl Kind {
 
 /// One member of a type definition (32 bytes in a 32-bit file: kind, name, type, array count,
 /// three extra words, one reserved).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Member {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Member<'a> {
     /// What it is.
     pub kind: Kind,
-    pub name: String,
+    pub name: &'a str,
     /// The type of what it holds or points to, for the kinds that have one.
     pub of: Option<Ref>,
     /// Array count; 0 for a single value.
@@ -117,8 +115,9 @@ const MEMBER_DEF: u32 = 32;
 #[derive(Debug, Clone)]
 pub struct GrannyFile {
     sections: Vec<Vec<u8>>,
-    /// Every pointer that is not null: where it is, where it points.
-    fixups: BTreeMap<Ref, Ref>,
+    /// Every pointer that is not null, by section in the order of their places: where it is in the
+    /// section, where it points.
+    fixups: Vec<Vec<(u32, Ref)>>,
     pub root_type: Ref,
     pub root: Ref,
     limits: Limits,
@@ -214,10 +213,10 @@ impl GrannyFile {
             sections.push(header.unpack(packed)?);
             headers.push(header);
         }
-        let mut fixups = BTreeMap::new();
-        for (i, header) in headers.iter().enumerate() {
+        let mut fixups = Vec::with_capacity(count);
+        for (header, section) in headers.iter().zip(&sections) {
             let table = header.fixup_table(data)?;
-            let section = u32::try_from(i).unwrap_or(u32::MAX);
+            let mut pointers = Vec::with_capacity(header.fixups);
             for entry in table.as_chunks::<12>().0 {
                 let at = u32_at(entry, 0)?;
                 let target = Ref {
@@ -228,19 +227,18 @@ impl GrannyFile {
                     .get(usize_of(target.section))
                     .map(Vec::len)
                     .ok_or(GrannyError::Bounds("fixup to a missing section"))?;
-                if usize_of(at).saturating_add(4) > sections[i].len()
+                if usize_of(at).saturating_add(4) > section.len()
                     || usize_of(target.offset) > target_len
                 {
                     return Err(GrannyError::Bounds("fixup outside its section"));
                 }
-                fixups.insert(
-                    Ref {
-                        section,
-                        offset: at,
-                    },
-                    target,
-                );
+                pointers.push((at, target));
             }
+            // Of two at one place the later stands: put first, it is the one kept.
+            pointers.reverse();
+            pointers.sort_by_key(|&(at, _)| at);
+            pointers.dedup_by_key(|&mut (at, _)| at);
+            fixups.push(pointers);
         }
         Ok(Self {
             sections,
@@ -282,8 +280,11 @@ impl GrannyFile {
     /// The pointer stored at `at`: its fixup's target, `None` for null.
     pub fn pointer(&self, at: Ref) -> Result<Option<Ref>, GrannyError> {
         let raw = self.u32(at)?;
-        match self.fixups.get(&at) {
-            Some(target) => Ok(Some(*target)),
+        let pointers = self.fixups.get(usize_of(at.section));
+        let pointers = pointers.map_or(&[][..], Vec::as_slice);
+        let found = pointers.binary_search_by_key(&at.offset, |&(at, _)| at);
+        match found.ok().map(|found| pointers[found].1) {
+            Some(target) => Ok(Some(target)),
             None if raw == 0 => Ok(None),
             None => Err(GrannyError::Bounds("a pointer without a fixup")),
         }
@@ -307,7 +308,7 @@ impl GrannyFile {
     }
 
     /// The members of the type definition at `ty`.
-    pub fn members(&self, ty: Ref) -> Result<Vec<Member>, GrannyError> {
+    pub fn members(&self, ty: Ref) -> Result<Vec<Member<'_>>, GrannyError> {
         let mut members = Vec::new();
         for i in 0..=self.limits.members {
             let at = ty.plus(
@@ -319,8 +320,8 @@ impl GrannyFile {
                 return Ok(members);
             };
             let name = match self.pointer(at.plus(4)?)? {
-                Some(name) => self.string(name)?.to_owned(),
-                None => String::new(),
+                Some(name) => self.string(name)?,
+                None => "",
             };
             let of = self.pointer(at.plus(8)?)?;
             let count = self.u32(at.plus(12)?)?;
@@ -356,7 +357,7 @@ impl GrannyFile {
     }
 
     /// The bytes a member takes in its object.
-    fn member_size(&self, member: &Member, depth: usize) -> Result<u32, GrannyError> {
+    fn member_size(&self, member: &Member<'_>, depth: usize) -> Result<u32, GrannyError> {
         let one = match member.kind {
             Kind::Inline => {
                 let of = member
@@ -468,7 +469,7 @@ pub struct Object<'a> {
 pub struct Field<'a> {
     file: &'a GrannyFile,
     /// Its definition.
-    pub member: Member,
+    pub member: Member<'a>,
     /// Where its value is.
     pub at: Ref,
 }

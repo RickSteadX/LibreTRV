@@ -1,12 +1,11 @@
 //! The binary's startup path and `trvd check-config`.
 
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use libretrv_codec::FoundOffsets;
 use libretrv_content::dungeon::{
@@ -14,7 +13,7 @@ use libretrv_content::dungeon::{
     load_piece_cells, load_poi, load_rooted,
 };
 use libretrv_content::tables::{FloorSets, RecipeBook};
-use libretrv_content::{BuildFingerprint, Install};
+use libretrv_content::{BuildFingerprint, Install, blueprint};
 use libretrv_frame::FramingKeys;
 use libretrv_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
 use libretrv_world::WorldContent;
@@ -467,10 +466,10 @@ pub fn load_keys(
 }
 
 /// The install of `install.path`, opened by the first step of startup that reads it and shared by
-/// the later ones; dropped with it, so that startup holds one index at a time and none after.
+/// the others; dropped with it, so that startup holds one index at a time and none after.
 pub struct SharedInstall<'a> {
     path: &'a Path,
-    opened: OnceCell<Result<Install, String>>,
+    opened: OnceLock<Result<Install, String>>,
 }
 
 impl<'a> SharedInstall<'a> {
@@ -479,7 +478,7 @@ impl<'a> SharedInstall<'a> {
     pub fn new(config: &'a Config) -> Self {
         Self {
             path: &config.install.path,
-            opened: OnceCell::new(),
+            opened: OnceLock::new(),
         }
     }
 
@@ -531,20 +530,52 @@ fn base_stats_source(config: &Config) -> String {
     )
 }
 
-/// Step 5: the hub entry of the file `shared` as trvd serves it ([`HubEntry`]), with the
-/// players trvd builds from the install's class and skin files and the world `content`.
+/// The install, for the players trvd builds.
+fn players_install<'a>(
+    config: &Config,
+    install: &'a SharedInstall<'_>,
+) -> Result<&'a Install, StartupError> {
+    install
+        .get()
+        .map_err(|error| players_unread(config, &error))
+}
+
+/// Why the players cannot be built from the install.
+fn players_unread(config: &Config, error: &dyn std::fmt::Display) -> StartupError {
+    let path = config.install.path.display();
+    StartupError::PlayerBuilder(format!("install.path {path}: {error}"))
+}
+
+/// Step 5: the players trvd builds from the install's class and skin files, without the world
+/// content ([`load_hub_entry`] adds it); [`StartupError::Placeholder`] on the placeholder content.
+pub fn load_players(
+    config: &Config,
+    install: &SharedInstall<'_>,
+) -> Result<PlayerBuilder, StartupError> {
+    if config.world.content == ContentSource::Placeholder {
+        return Err(StartupError::Placeholder);
+    }
+    let install = players_install(config, install)?;
+    let base = match &config.world.base_stats {
+        Some(path) => BaseStats::load(path).map_err(StartupError::BaseStats)?,
+        None => BaseStats::of(Data::builtin()),
+    };
+    PlayerBuilder::load(install, base).map_err(|error| players_unread(config, &error))
+}
+
+/// Step 5: the hub entry of the file `shared` as trvd serves it ([`HubEntry`]), with `players`
+/// ([`load_players`]) and the world `content`.
 pub fn load_hub_entry(
     config: &Config,
     shared: &CapturedEntryContent,
+    players: Result<PlayerBuilder, StartupError>,
     content: &WorldContent,
     install: &SharedInstall<'_>,
 ) -> Result<Arc<HubEntry>, StartupError> {
     if !shared.is_shared() {
         return Err(StartupError::HubEntry(HubEntryError::NotShared));
     }
-    if config.world.content == ContentSource::Placeholder {
-        return Err(StartupError::Placeholder);
-    }
+    let players = players?;
     let stem = &config.world.starter_class;
     let starter = CLASS_NUMBERS
         .iter()
@@ -555,18 +586,7 @@ pub fn load_hub_entry(
                 "world.starter_class {stem:?} is not a class file stem"
             ))
         })?;
-    let unreadable = |error: &dyn std::fmt::Display| {
-        StartupError::PlayerBuilder(format!(
-            "install.path {}: {error}",
-            config.install.path.display()
-        ))
-    };
-    let install = install.get().map_err(|error| unreadable(&error))?;
-    let base = match &config.world.base_stats {
-        Some(path) => BaseStats::load(path).map_err(StartupError::BaseStats)?,
-        None => BaseStats::of(Data::builtin()),
-    };
-    let players = PlayerBuilder::load(install, base).map_err(|error| unreadable(&error))?;
+    let install = players_install(config, install)?;
     let players = (players.with_world(content)).with_swapped_swings(install, &content.abilities);
     let entry = HubEntry::new(shared, Arc::new(players), Some(starter));
     let entry = entry.map_err(StartupError::HubEntry)?;
@@ -1228,10 +1248,11 @@ pub(crate) fn load_map_columns(
 }
 
 /// The caves' kits: with `world.geode_caves` on, the dungeon archive's `geode/cave_<x>` kits
-/// and the install's airlock blueprints ([`libretrv_world::geode::ground::CaveKits::read`]);
+/// and the blueprints of `install` they name ([`libretrv_world::geode::ground::CaveKits::read`]);
 /// `None` with the switch off, or with a warning without an archive. Logged by counts only.
 pub fn load_cave_kits(
     config: &Config,
+    install: &SharedInstall<'_>,
 ) -> Result<Option<Arc<libretrv_world::geode::ground::CaveKits>>, StartupError> {
     if !config.world.geode_caves {
         return Ok(None);
@@ -1242,15 +1263,17 @@ pub fn load_cave_kits(
         );
         return Ok(None);
     };
-    let blueprints = crate::world::stamp::Blueprints::from_install(&config.install.path);
-    let airlock = |name: &str| blueprints.load(name).ok();
+    let install = install.get().ok();
+    let airlock = |name: &str| {
+        let file = format!("{name}.blueprint");
+        let mut entries = install?.entries_named(&file);
+        let entry = entries.find(|entry| entry.path().starts_with("blueprints/"))?;
+        let bytes = install?.read_entry(entry).ok()?;
+        blueprint::decode(&bytes).ok().map(Arc::new)
+    };
     // The block materials of the prefabs the caves' data names (their component 0x64).
-    let install = Install::open(&config.install.path).ok();
     let prefab = |path: &str| {
-        let bytes = install
-            .as_ref()?
-            .read(&format!("prefabs/{path}.binfab"))
-            .ok()?;
+        let bytes = install?.read(&format!("prefabs/{path}.binfab")).ok()?;
         Some(bytes.to_vec())
     };
     let kits = libretrv_world::geode::ground::CaveKits::read(root, &airlock)
@@ -1494,9 +1517,28 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     let (keys, key_source) = load_keys(config, &profile)?;
     let auth = crate::identity::AuthSettings::load(&config.auth).map_err(StartupError::Auth)?;
     info!(mode = ?config.auth.mode, key_exchange = ?config.auth.key_exchange, "auth");
-    // Read by steps 4 to 6, dropped when this returns.
+    // Dropped when this returns.
     let install = SharedInstall::new(config);
-    let content = load_world_content(config, &install)?;
+    // The steps that need nothing of the content are read beside it, the largest first. Each
+    // error is looked at below, in the steps' order.
+    let (content, (dungeons, cave_kits, delve_rooms, players, decorations, archive)) =
+        std::thread::scope(|scope| {
+            let others = scope.spawn(|| {
+                (
+                    load_dungeons(config, &install),
+                    load_cave_kits(config, &install),
+                    load_delves(config),
+                    load_players(config, &install),
+                    load_decorations(config, &install),
+                    load_archive_hub(config, &install, crate::tower::now_ms()),
+                )
+            });
+            let content = load_world_content(config, &install);
+            let others = others.join();
+            let others = others.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (content, others)
+        });
+    let content = content?;
     if config.world.content == ContentSource::Placeholder {
         warn!("world.content is the placeholder: never for play, see deploy/trvd.example.yaml");
     }
@@ -1507,7 +1549,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         "world content loaded"
     );
     let map_columns = load_map_columns(config)?;
-    let archive = load_archive_hub(config, &install, crate::tower::now_ms())?;
+    let archive = archive?;
     let mut entry_content = match &archive {
         Some((plaza, kit)) => {
             let (built, off) = archive_entry_content(plaza, kit, &install)?;
@@ -1562,7 +1604,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
             warn!("{warning}");
         }
     }
-    let hub_entry = match load_hub_entry(config, &entry_content, &content, &install) {
+    let hub_entry = match load_hub_entry(config, &entry_content, players, &content, &install) {
         Ok(hub_entry) => {
             info!(
                 classes = CLASS_NUMBERS.len(),
@@ -1596,8 +1638,8 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
             }
         }
     }
-    let decorations = load_decorations(config, &install)?;
-    let dungeons = load_dungeons(config, &install)?;
+    let decorations = decorations?;
+    let dungeons = dungeons?;
     let sky_arrival = load_sky_arrival(config);
     let hub_plaza = match archive {
         Some((plaza, _)) => Some(plaza),
@@ -1637,8 +1679,8 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     let geode_hub = load_geode_hub(config, hub_entry.as_deref())?;
     // The quests a switch left off leaves waiting (`crate::reach`).
     crate::reach::warn_switches(config, &content.activities);
-    let delve_rooms = load_delves(config)?;
-    let cave_kits = load_cave_kits(config)?;
+    let delve_rooms = delve_rooms?;
+    let cave_kits = cave_kits?;
     Ok(Prepared {
         fingerprint,
         profile,
@@ -2078,7 +2120,8 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
     if let Some(captured) = &loaded_entry {
         let placeholder = tables::placeholder();
         let content = content.as_ref().unwrap_or(&placeholder);
-        match load_hub_entry(&config, captured, content, &install) {
+        let players = load_players(&config, &install);
+        match load_hub_entry(&config, captured, players, content, &install) {
             Ok(hub_entry) => {
                 let _ = writeln!(
                     report,

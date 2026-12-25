@@ -100,24 +100,79 @@ impl Skeleton {
     /// `None`), each as a column-major 4x4 matrix.
     #[must_use]
     pub fn pose(&self, animation: Option<&Animation>, t: f32) -> Vec<Matrix> {
-        let mut world: Vec<Matrix> = Vec::with_capacity(self.bones.len());
-        for bone in &self.bones {
-            let local = animation
-                .and_then(|a| a.tracks.iter().find(|track| track.name == bone.name))
-                .map_or_else(
-                    || {
-                        let rest = &bone.rest;
-                        Matrix::compose(rest.position, rest.orientation, rest.scale_shear)
-                    },
-                    |track| track.matrix(t),
-                );
-            let m = match bone.parent.and_then(|p| world.get(p)) {
+        let all: Vec<usize> = (0..self.bones.len()).collect();
+        let mut pose = Vec::new();
+        self.motion(animation, &all).pose(t, &mut pose);
+        pose
+    }
+
+    /// The bones `indices` and their ancestors under `animation` (at rest for `None`), to pose at
+    /// many times.
+    #[must_use]
+    pub fn motion<'a>(&self, animation: Option<&'a Animation>, indices: &[usize]) -> Motion<'a> {
+        let mut kept = vec![false; self.bones.len()];
+        for &index in indices {
+            let mut bone = Some(index).filter(|&i| i < kept.len());
+            while let Some(i) = bone.filter(|&i| !kept[i]) {
+                kept[i] = true;
+                bone = self.bones[i].parent;
+            }
+        }
+        let tracks = animation.map_or(&[][..], |animation| &animation.tracks);
+        let mut moved = vec![usize::MAX; kept.len()];
+        let mut bones = Vec::new();
+        for (i, bone) in self.bones.iter().enumerate().filter(|&(i, _)| kept[i]) {
+            moved[i] = bones.len();
+            let local = match tracks.iter().find(|track| track.name == bone.name) {
+                Some(track) if track.moves() => Local::Moving(track),
+                Some(track) => Local::Still(track.matrix(0.0)),
+                None => {
+                    let rest = &bone.rest;
+                    let rest = Matrix::compose(rest.position, rest.orientation, rest.scale_shear);
+                    Local::Still(rest)
+                }
+            };
+            bones.push((bone.parent.map(|parent| moved[parent]), local));
+        }
+        let at = |&index: &usize| moved.get(index).copied().unwrap_or(usize::MAX);
+        Motion {
+            bones,
+            at: indices.iter().map(at).collect(),
+        }
+    }
+}
+
+/// Some bones of a skeleton under an animation ([`Skeleton::motion`]).
+#[derive(Debug)]
+pub struct Motion<'a> {
+    /// Each bone kept, after its parent: that parent's index here and its transform under it.
+    bones: Vec<(Option<usize>, Local<'a>)>,
+    /// Where each bone asked for is in `bones`; past them for one the skeleton lacks.
+    pub at: Vec<usize>,
+}
+
+/// A bone's transform relative to its parent.
+#[derive(Debug)]
+enum Local<'a> {
+    Still(Matrix),
+    Moving(&'a TransformTrack),
+}
+
+impl Motion<'_> {
+    /// The model-space transform of every bone kept at time `t`, into `pose`; [`Motion::at`] has
+    /// the places of those asked for.
+    pub fn pose(&self, t: f32, pose: &mut Vec<Matrix>) {
+        pose.clear();
+        for (parent, local) in &self.bones {
+            let local = match local {
+                Local::Still(local) => *local,
+                Local::Moving(track) => track.matrix(t),
+            };
+            pose.push(match parent.and_then(|parent| pose.get(parent)) {
                 Some(parent) => parent.mul(&local),
                 None => local,
-            };
-            world.push(m);
+            });
         }
-        world
     }
 }
 
@@ -148,6 +203,12 @@ impl Transform {
 }
 
 impl TransformTrack {
+    /// Whether its matrix depends on the time.
+    fn moves(&self) -> bool {
+        let curves = [&self.orientation, &self.position, &self.scale_shear];
+        (curves.iter()).any(|curve| matches!(curve, Curve::Spline { .. }))
+    }
+
     /// The bone's local matrix at `t`.
     #[must_use]
     pub fn matrix(&self, t: f32) -> Matrix {

@@ -1,9 +1,12 @@
 //! The swings of the class abilities' melee components.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::binfab;
-use crate::granny::{self, Animation, GrannyFile, Matrix, Skeleton};
+use crate::granny::gsf::AnimationSet;
+use crate::granny::{self, Animation, Matrix, Skeleton};
+use crate::share::share_out;
 use crate::{Error, Install};
 
 use super::attacks::MELEE_COMPONENT;
@@ -334,14 +337,14 @@ impl Swings {
                 };
                 let rig = class
                     .get_or_insert_with(|| class_rig(install, &look.skeleton, &look.animation_set));
-                let (skeleton, sources, set) = match rig {
-                    Ok(rig) => (&rig.skeleton, &rig.sources, &rig.set),
+                let (skeleton, set) = match rig {
+                    Ok(rig) => (&rig.skeleton, &rig.set),
                     Err(why) => {
                         table.skipped.push((ability, why.clone()));
                         continue;
                     }
                 };
-                let files = granny::gsf::state_files(sources, &state);
+                let files = set.files(&state);
                 if files.is_empty() {
                     table
                         .skipped
@@ -379,11 +382,7 @@ impl Swings {
                                     bone: bone.clone(),
                                     duration: animation.duration,
                                     at_attack_speed,
-                                    events: animation
-                                        .events
-                                        .into_iter()
-                                        .map(|e| (e.time, e.text))
-                                        .collect(),
+                                    events: events(&animation),
                                     samples,
                                 });
                             let first = table.by_ability.get(&ability).and_then(|p| p.last());
@@ -458,8 +457,8 @@ impl CreatureSwings {
     }
 
     /// Reads the swings of the walkers an engine-ready ability of `abilities` reaches in
-    /// `prefabs`, and of the `creatures` of `prefabs`. Each rig's parse is slow (2 s for the
-    /// install's walkers). A creature whose rig or animation cannot be read is left out.
+    /// `prefabs`, and of the `creatures` of `prefabs`. A creature whose rig or animation cannot be
+    /// read is left out.
     #[must_use]
     pub fn load(
         install: &Install,
@@ -467,7 +466,6 @@ impl CreatureSwings {
         prefabs: &Prefabs,
         creatures: &[&str],
     ) -> Self {
-        let (mut by, mut seconds, mut absent) = (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
         let ready = abilities.iter().filter(|a| abilities.engine_ready(&a.path));
         let walkers: BTreeMap<&str, &super::Prefab> = ready
             .flat_map(|ability| prefabs.reach(ability.reaches()).prefabs)
@@ -478,63 +476,67 @@ impl CreatureSwings {
             .chain(creatures.iter().filter_map(|path| prefabs.get(path)))
             .map(|creature| (creature.path.as_str(), creature))
             .collect();
-        for creature in walkers.into_values() {
-            let Some(super::PrefabRig { skeleton, set, .. }) = creature.rig.as_deref() else {
-                continue;
-            };
-            // For each use: the state, and the bone and second bone of its shape, taken from
-            // the swing or, when there is none, from the channel.
-            let swings: Vec<_> = creature
-                .sequences
-                .iter()
-                .flat_map(|sequence| &sequence.abilities)
-                .filter_map(|ability| {
-                    let used = prefabs.get(ability)?;
-                    let swing = (used.swing.as_deref()).map(|swing| {
-                        let second = swing.second.as_deref();
-                        (&swing.state, used.melee.as_ref(), second, true)
-                    });
-                    let channel = (used.channel.as_deref())
-                        .map(|channel| (&channel.state, channel.volume.as_ref(), None, false));
-                    Some((ability, swing.or(channel)?))
-                })
-                .collect();
-            if swings.is_empty() {
-                continue;
-            }
-            let Ok(rig) = class_rig(install, skeleton, set) else {
-                continue;
-            };
-            for (ability, (state, volume, second, swung)) in swings {
-                let key = (creature.path.clone(), prefab_key(ability));
-                if swung && granny::gsf::state_files(&rig.sources, state).is_empty() {
-                    absent.insert(key);
-                    continue;
-                }
-                let bone = volume.and_then(|volume| volume.bone.clone());
-                let Ok(path) = first_swing(install, &rig, ability, state, bone.unwrap_or_default())
-                else {
-                    continue;
-                };
-                let second = second.and_then(|bone| {
-                    let (_, samples, _) =
-                        swing(install, &rig.skeleton, &path.animation, bone).ok()?;
-                    let bone = bone.to_owned();
-                    Some(SwingPath {
-                        bone,
-                        samples,
-                        ..path.clone()
-                    })
+        let walkers: Vec<&super::Prefab> = walkers.into_values().collect();
+        let read = share_out(&walkers, |creature| Self::of(install, prefabs, creature));
+        let mut table = Self::default();
+        for one in read.into_iter().flatten() {
+            table.by.extend(one.by);
+            table.seconds.extend(one.seconds);
+            table.absent.extend(one.absent);
+        }
+        table
+    }
+
+    /// The swings of `creature`; `None` for one without any or whose rig cannot be read.
+    fn of(install: &Install, prefabs: &Prefabs, creature: &super::Prefab) -> Option<Self> {
+        let super::PrefabRig { skeleton, set, .. } = creature.rig.as_deref()?;
+        // For each use: the state, and the bone and second bone of its shape, taken from
+        // the swing or, when there is none, from the channel.
+        let swings: Vec<_> = creature
+            .sequences
+            .iter()
+            .flat_map(|sequence| &sequence.abilities)
+            .filter_map(|ability| {
+                let used = prefabs.get(ability)?;
+                let swing = (used.swing.as_deref()).map(|swing| {
+                    let second = swing.second.as_deref();
+                    (&swing.state, used.melee.as_ref(), second, true)
                 });
-                seconds.extend(second.map(|second| (key.clone(), second)));
-                by.insert(key, path);
+                let channel = (used.channel.as_deref())
+                    .map(|channel| (&channel.state, channel.volume.as_ref(), None, false));
+                Some((ability, swing.or(channel)?))
+            })
+            .collect();
+        if swings.is_empty() {
+            return None;
+        }
+        let rig = class_rig(install, skeleton, set).ok()?;
+        let mut read = Self::default();
+        for (ability, (state, volume, second, swung)) in swings {
+            let key = (creature.path.clone(), prefab_key(ability));
+            if swung && rig.set.files(state).is_empty() {
+                read.absent.insert(key);
+                continue;
             }
+            let bone = volume.and_then(|volume| volume.bone.clone());
+            let Ok(path) = first_swing(install, &rig, ability, state, bone.unwrap_or_default())
+            else {
+                continue;
+            };
+            let second = second.and_then(|bone| {
+                let (_, samples, _) = swing(install, &rig.skeleton, &path.animation, bone).ok()?;
+                let bone = bone.to_owned();
+                Some(SwingPath {
+                    bone,
+                    samples,
+                    ..path.clone()
+                })
+            });
+            read.seconds
+                .extend(second.map(|second| (key.clone(), second)));
+            read.by.insert(key, path);
         }
-        Self {
-            by,
-            seconds,
-            absent,
-        }
+        Some(read)
     }
 }
 
@@ -707,7 +709,7 @@ fn first_swing(
     state: &str,
     bone: String,
 ) -> Result<SwingPath, String> {
-    let files = granny::gsf::state_files(&rig.sources, state);
+    let files = rig.set.files(state);
     let (variant, file) =
         (files.into_iter().next()).ok_or_else(|| format!("no animation for state {state:?}"))?;
     let (animation, samples, _) = swing(install, &rig.skeleton, &file, &bone)?;
@@ -719,9 +721,7 @@ fn first_swing(
         bone,
         duration: animation.duration,
         at_attack_speed: false,
-        events: (animation.events.into_iter())
-            .map(|event| (event.time, event.text))
-            .collect(),
+        events: events(&animation),
         samples,
     })
 }
@@ -742,36 +742,25 @@ fn melee_bones_and_state(prefab: &[u8]) -> Option<(String, String, Option<String
 
 /// A class's skeleton and animation set.
 pub(super) struct Rig {
-    pub(super) skeleton: Skeleton,
-    pub(super) sources: Vec<granny::gsf::Source>,
-    set: GrannyFile,
+    pub(super) skeleton: Arc<Skeleton>,
+    pub(super) set: Arc<AnimationSet>,
 }
 
 impl Rig {
     /// Its skeleton's pose at the first frame of `state`'s first variant; `None` when the set has
     /// no such state or its file cannot be read.
     pub(super) fn first_pose(&self, install: &Install, state: &str) -> Option<Vec<Matrix>> {
-        let files = granny::gsf::state_files(&self.sources, state);
-        let data = install.read(&files.first()?.1).ok()?;
-        let animation = Animation::read(&GrannyFile::parse(&data).ok()?).ok()?;
+        let files = self.set.files(state);
+        let animation = install.animation(&files.first()?.1).ok()?;
         Some(self.skeleton.pose(Some(&animation), 0.0))
     }
 }
 
 pub(super) fn class_rig(install: &Install, skeleton: &str, set: &str) -> Result<Rig, String> {
-    let read = |name: &str| -> Result<GrannyFile, String> {
-        let data = install
-            .read(&format!("models/{name}"))
-            .map_err(|e| e.to_string())?;
-        GrannyFile::parse(&data).map_err(|e| format!("{name}: {e}"))
-    };
-    let skeleton = Skeleton::read(&read(skeleton)?).map_err(|e| format!("{skeleton}: {e}"))?;
-    let file = read(set)?;
-    let sources = granny::gsf::sources(&file).map_err(|e| format!("{set}: {e}"))?;
+    let named = |name: &str, e: String| format!("{name}: {e}");
     Ok(Rig {
-        skeleton,
-        sources,
-        set: file,
+        skeleton: (install.skeleton(skeleton)).map_err(|e| named(skeleton, e))?,
+        set: install.animation_set(set).map_err(|e| named(set, e))?,
     })
 }
 
@@ -782,10 +771,8 @@ fn swing(
     skeleton: &Skeleton,
     file: &str,
     bone: &str,
-) -> Result<(Animation, Vec<SwingSample>, bool), String> {
-    let data = install.read(file).map_err(|e| e.to_string())?;
-    let animation = Animation::read(&GrannyFile::parse(&data).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+) -> Result<(Arc<Animation>, Vec<SwingSample>, bool), String> {
+    let animation = install.animation(file)?;
     if bone.is_empty() {
         let samples = centered(&animation);
         return Ok((animation, samples, false));
@@ -800,6 +787,13 @@ fn swing(
             (animation, samples, true)
         }
     })
+}
+
+/// The text events of `animation`, as [`SwingPath::events`] holds them.
+fn events(animation: &Animation) -> Vec<(f32, String)> {
+    (animation.events.iter())
+        .map(|event| (event.time, event.text.clone()))
+        .collect()
 }
 
 /// A path standing at the attacker's feet, unturned, through `animation` (a bone the skeleton
@@ -831,15 +825,16 @@ pub(super) fn paths(
     animation: &Animation,
     indices: &[usize],
 ) -> Vec<Vec<SwingSample>> {
-    let (skeleton, indices) = chains(skeleton, indices);
+    let motion = skeleton.motion(Some(animation), indices);
     // Ours: at most 1,024 samples (17 s at 60 a second).
     let steps = (animation.duration * SAMPLE_RATE).ceil().clamp(1.0, 1023.0) as usize;
     let mut paths = vec![Vec::with_capacity(steps + 1); indices.len()];
+    let mut pose = Vec::new();
     for k in 0..=steps {
         let time = animation.duration * k as f32 / steps as f32;
-        let pose = skeleton.pose(Some(animation), time);
-        for (path, &index) in paths.iter_mut().zip(&indices) {
-            let Some(m) = pose.get(index) else { continue };
+        motion.pose(time, &mut pose);
+        for (path, &at) in paths.iter_mut().zip(&motion.at) {
+            let Some(m) = pose.get(at) else { continue };
             path.push(SwingSample {
                 time,
                 position: m.translation(),
@@ -848,34 +843,6 @@ pub(super) fn paths(
         }
     }
     paths
-}
-
-/// The skeleton of `skeleton`'s bones `indices` and their ancestors, in its order, and where each
-/// of `indices` lands in it (an index past its bones staying past them).
-fn chains(skeleton: &Skeleton, indices: &[usize]) -> (Skeleton, Vec<usize>) {
-    let mut kept = vec![false; skeleton.bones.len()];
-    for &index in indices {
-        let mut bone = Some(index).filter(|&i| i < kept.len());
-        while let Some(i) = bone.filter(|&i| !kept[i]) {
-            kept[i] = true;
-            bone = skeleton.bones[i].parent;
-        }
-    }
-    let mut moved = vec![usize::MAX; kept.len()];
-    let mut bones = Vec::new();
-    for (i, bone) in skeleton.bones.iter().enumerate().filter(|&(i, _)| kept[i]) {
-        moved[i] = bones.len();
-        let parent = bone.parent.map(|p| moved[p]);
-        bones.push(granny::Bone {
-            parent,
-            ..bone.clone()
-        });
-    }
-    let indices = (indices.iter())
-        .map(|&i| moved.get(i).copied().unwrap_or(usize::MAX))
-        .collect();
-    let name = skeleton.name.clone();
-    (Skeleton { name, bones }, indices)
 }
 
 #[cfg(test)]

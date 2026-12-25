@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Install;
-use crate::granny::gsf::{self, Source};
-use crate::granny::{Animation, GrannyFile, Skeleton};
+use crate::granny::gsf::{self, AnimationSet, Source};
+use crate::granny::{Animation, Skeleton};
+use crate::share::share_out;
 
 use super::swing::{SwingPath, SwingSample, class_rig, paths};
 use super::throw_points::REST_STATE;
@@ -261,92 +262,20 @@ impl CreatureKeys {
                 _ => None,
             })
             .collect();
-        let (mut by, mut rest, mut still) = (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
-        let mut absent = BTreeSet::new();
-        let of_own = |prefab: &Prefab| creatures.iter().any(|path| prefab_key(path) == prefab.path);
-        let keyed = |prefab: &&Prefab| !prefab.text_keys.is_empty() || of_own(prefab);
-        for creature in prefabs.iter().filter(keyed) {
-            let set = creature
-                .rig
-                .as_ref()
-                .map(|rig| format!("models/{}", rig.set));
-            let data = set.and_then(|set| install.read(&set).ok());
-            let Some(file) = data.and_then(|data| GrannyFile::parse(&data).ok()) else {
-                continue;
-            };
-            let Ok(sources) = gsf::sources(&file) else {
-                continue;
-            };
-            let own = of_own(creature);
-            if own && gsf::state_files(&sources, MOVE_STATE).is_empty() {
-                still.insert(creature.path.clone());
-            }
-            let used = creature.brain_abilities().into_iter().filter(|_| own);
-            let used: Vec<&Prefab> = used.filter_map(|ability| prefabs.get(ability)).collect();
-            let uses: BTreeSet<&str> = used.iter().copied().flat_map(Prefab::use_states).collect();
-            let timed = used.iter().filter_map(|used| used.timed.as_deref());
-            let channels: BTreeSet<&str> = (timed.filter(|timed| timed.holds()))
-                .map(|timed| timed.begin.as_str())
-                .collect();
-            let casts: BTreeSet<&str> = (used.iter())
-                .filter_map(|used| Some(used.self_cast.as_deref()?.state.as_str()))
-                .collect();
-            let leaps: BTreeSet<&str> = (used.iter().filter_map(|used| used.leap.as_deref()))
-                .flat_map(|leap| [leap.states[0].as_str(), leap.states[2].as_str()])
-                .collect();
-            let throws: BTreeSet<&str> = (used.iter())
-                .filter_map(|used| Some(used.thrower.as_deref()?.state.as_str()))
-                .collect();
-            let patterns: BTreeSet<&str> = (used.iter())
-                .filter_map(|used| Some(used.pattern.as_deref()?.state.as_str()))
-                .collect();
-            // Its own's skeleton, the bones it follows and their rest pose.
-            let skeleton = (creature.rig.as_ref().filter(|_| own))
-                .and_then(|rig| install.read(&format!("models/{}", rig.skeleton)).ok())
-                .and_then(|data| Skeleton::read(&GrannyFile::parse(&data).ok()?).ok());
-            let bones = (skeleton.as_ref()).map_or_else(BTreeMap::new, |skeleton| {
-                followed(creature, prefabs, skeleton)
-            });
-            if let Some(skeleton) = &skeleton {
-                let pose = skeleton.pose(None, 0.0);
-                for (&bone, &at) in &bones {
-                    let Some(m) = pose.get(at) else { continue };
-                    let sample = SwingSample {
-                        time: 0.0,
-                        position: m.translation(),
-                        orientation: m.rotation(),
-                    };
-                    rest.insert((creature.path.clone(), bone.to_owned()), sample);
-                }
-            }
-            let own = skeleton.as_ref().map(|skeleton| (skeleton, &bones));
-            let standing = own.iter().flat_map(|_| [MOVE_STATE, IDLE_STATE]);
-            for state in states.union(&uses).copied().chain(standing) {
-                if own.is_some()
-                    && uses.contains(state)
-                    && gsf::state_files(&sources, state).is_empty()
-                {
-                    absent.insert((creature.path.clone(), state.to_owned()));
-                    continue;
-                }
-                let control: &[&str] = match (channels.contains(state), casts.contains(state)) {
-                    (true, _) => &CHANNEL,
-                    (false, true) => &[INTERRUPTIBLE],
-                    (false, false) if leaps.contains(state) => &LEAP_EVENTS,
-                    (false, false) if throws.contains(state) => &THROW_EVENTS,
-                    (false, false) if patterns.contains(state) => &PATTERN_EVENTS,
-                    (false, false) => &[],
-                };
-                // Only a creature of its own reads its control events.
-                let control = if own.is_some() { control } else { &[] };
-                let keys = (creature.text_keys.as_slice(), control);
-                let key = (creature.path.clone(), state.to_owned());
-                match played(install, &file, &sources, state, keys, own) {
-                    Some(times) if times.keyed() => _ = by.insert(key, times),
-                    Some(_) if own.is_some() && uses.contains(state) => _ = absent.insert(key),
-                    _ => {}
-                }
-            }
+        let own: BTreeSet<String> = creatures.iter().map(|path| prefab_key(path)).collect();
+        let own = |prefab: &Prefab| own.contains(&prefab.path);
+        let keyed: Vec<&Prefab> = (prefabs.iter())
+            .filter(|prefab| !prefab.text_keys.is_empty() || own(prefab))
+            .collect();
+        let read = share_out(&keyed, |creature| {
+            Self::of(install, prefabs, &states, creature, own(creature))
+        });
+        let mut table = Self::default();
+        for one in read.into_iter().flatten() {
+            table.by.extend(one.by);
+            table.rest.extend(one.rest);
+            table.still.extend(one.still);
+            table.absent.extend(one.absent);
         }
         for stem in uses.classes() {
             // The bones its chains' `Bone` spawns stand at; a class with none reads no rig.
@@ -381,15 +310,91 @@ impl CreatureKeys {
                     position: m.translation(),
                     orientation: m.rotation(),
                 };
-                rest.insert((class.clone(), bone.to_owned()), sample);
+                table.rest.insert((class.clone(), bone.to_owned()), sample);
             }
         }
-        Self {
-            by,
-            rest,
-            still,
-            absent,
+        table
+    }
+
+    /// What `creature` plays for each of `states` and, for a standalone one (`own`), for those its
+    /// abilities ask it for and its standing ones; `None` when its set cannot be read.
+    fn of(
+        install: &Install,
+        prefabs: &Prefabs,
+        states: &BTreeSet<&str>,
+        creature: &Prefab,
+        own: bool,
+    ) -> Option<Self> {
+        let rig = creature.rig.as_ref()?;
+        let set = install.animation_set(&rig.set).ok()?;
+        let mut read = Self::default();
+        if own && set.files(MOVE_STATE).is_empty() {
+            read.still.insert(creature.path.clone());
         }
+        let used = creature.brain_abilities().into_iter().filter(|_| own);
+        let used: Vec<&Prefab> = used.filter_map(|ability| prefabs.get(ability)).collect();
+        let uses: BTreeSet<&str> = used.iter().copied().flat_map(Prefab::use_states).collect();
+        let timed = used.iter().filter_map(|used| used.timed.as_deref());
+        let channels: BTreeSet<&str> = (timed.filter(|timed| timed.holds()))
+            .map(|timed| timed.begin.as_str())
+            .collect();
+        let casts: BTreeSet<&str> = (used.iter())
+            .filter_map(|used| Some(used.self_cast.as_deref()?.state.as_str()))
+            .collect();
+        let leaps: BTreeSet<&str> = (used.iter().filter_map(|used| used.leap.as_deref()))
+            .flat_map(|leap| [leap.states[0].as_str(), leap.states[2].as_str()])
+            .collect();
+        let throws: BTreeSet<&str> = (used.iter())
+            .filter_map(|used| Some(used.thrower.as_deref()?.state.as_str()))
+            .collect();
+        let patterns: BTreeSet<&str> = (used.iter())
+            .filter_map(|used| Some(used.pattern.as_deref()?.state.as_str()))
+            .collect();
+        // Its own's skeleton, the bones it follows and their rest pose.
+        let skeleton = own.then(|| install.skeleton(&rig.skeleton).ok()).flatten();
+        let bones = (skeleton.as_deref()).map_or_else(BTreeMap::new, |skeleton| {
+            followed(creature, prefabs, skeleton)
+        });
+        if let Some(skeleton) = &skeleton {
+            let pose = skeleton.pose(None, 0.0);
+            for (&bone, &at) in &bones {
+                let Some(m) = pose.get(at) else { continue };
+                let sample = SwingSample {
+                    time: 0.0,
+                    position: m.translation(),
+                    orientation: m.rotation(),
+                };
+                read.rest
+                    .insert((creature.path.clone(), bone.to_owned()), sample);
+            }
+        }
+        let own = skeleton.as_deref().map(|skeleton| (skeleton, &bones));
+        let standing = own.iter().flat_map(|_| [MOVE_STATE, IDLE_STATE]);
+        for state in states.union(&uses).copied().chain(standing) {
+            if own.is_some() && uses.contains(state) && set.files(state).is_empty() {
+                read.absent
+                    .insert((creature.path.clone(), state.to_owned()));
+                continue;
+            }
+            let control: &[&str] = match (channels.contains(state), casts.contains(state)) {
+                (true, _) => &CHANNEL,
+                (false, true) => &[INTERRUPTIBLE],
+                (false, false) if leaps.contains(state) => &LEAP_EVENTS,
+                (false, false) if throws.contains(state) => &THROW_EVENTS,
+                (false, false) if patterns.contains(state) => &PATTERN_EVENTS,
+                (false, false) => &[],
+            };
+            // Only a creature of its own reads its control events.
+            let control = if own.is_some() { control } else { &[] };
+            let keys = (creature.text_keys.as_slice(), control);
+            let key = (creature.path.clone(), state.to_owned());
+            match played(install, &set, state, keys, own) {
+                Some(times) if times.keyed() => _ = read.by.insert(key, times),
+                Some(_) if own.is_some() && uses.contains(state) => _ = read.absent.insert(key),
+                _ => {}
+            }
+        }
+        Some(read)
     }
 }
 
@@ -469,11 +474,7 @@ impl ShotKeys {
             let Some(look) = data.ok().as_deref().and_then(class_look) else {
                 continue;
             };
-            let set = install.read(&format!("models/{}", look.animation_set));
-            let Some(file) = set.ok().and_then(|data| GrannyFile::parse(&data).ok()) else {
-                continue;
-            };
-            let Ok(sources) = gsf::sources(&file) else {
+            let Ok(set) = install.animation_set(&look.animation_set) else {
                 continue;
             };
             for ability in look.abilities.values().flatten() {
@@ -484,7 +485,7 @@ impl ShotKeys {
                 else {
                     continue;
                 };
-                if let Some(keys) = shot_events(install, &file, &sources, &shooter.state) {
+                if let Some(keys) = shot_events(install, &set, &shooter.state) {
                     by.insert(prefab_key(ability), keys);
                 }
             }
@@ -556,11 +557,7 @@ impl MoveKeys {
             let Some(look) = data.ok().as_deref().and_then(class_look) else {
                 continue;
             };
-            let set = install.read(&format!("models/{}", look.animation_set));
-            let Some(file) = set.ok().and_then(|data| GrannyFile::parse(&data).ok()) else {
-                continue;
-            };
-            let Ok(sources) = gsf::sources(&file) else {
+            let Ok(set) = install.animation_set(&look.animation_set) else {
                 continue;
             };
             for path in uses.class_abilities(class) {
@@ -569,7 +566,7 @@ impl MoveKeys {
                     continue;
                 };
                 let control = (keys.as_slice(), &[INTERRUPTIBLE][..]);
-                let times = played(install, &file, &sources, &animated.state, control, None);
+                let times = played(install, &set, &animated.state, control, None);
                 if let Some(times) = times.filter(KeyTimes::keyed) {
                     by.insert(prefab_key(path), times);
                 }
@@ -590,17 +587,12 @@ impl FromIterator<(String, KeyTimes)> for MoveKeys {
     }
 }
 
-/// The shot events of `state` of the set `file`, its cycle's variants in turn from its start
+/// The shot events of `state` of `set`, its cycle's variants in turn from its start
 /// ([`gsf::state_cycle`]); `None` when an animation cannot be read or none holds one.
-fn shot_events(
-    install: &Install,
-    file: &GrannyFile,
-    sources: &[Source],
-    state: &str,
-) -> Option<Vec<String>> {
-    let files = gsf::state_files(sources, state);
+fn shot_events(install: &Install, set: &AnimationSet, state: &str) -> Option<Vec<String>> {
+    let files = set.files(state);
     let mut turn = Vec::new();
-    match gsf::state_cycle(file, state).ok().flatten() {
+    match gsf::state_cycle(set, state).ok().flatten() {
         Some(cycle) => {
             let mut at = Some(cycle.start.clone());
             while let Some(variant) = at.take().filter(|variant| !turn.contains(variant)) {
@@ -613,15 +605,9 @@ fn shot_events(
     let mut keys = Vec::new();
     for variant in &turn {
         let (_, path) = files.iter().find(|(name, _)| name == variant)?;
-        let data = install.read(path).ok()?;
-        let animation = Animation::read(&GrannyFile::parse(&data).ok()?).ok()?;
-        keys.extend(
-            animation
-                .events
-                .into_iter()
-                .map(|event| event.text)
-                .filter(|text| is_shot_event(text)),
-        );
+        let animation = install.animation(path).ok()?;
+        let texts = animation.events.iter().map(|event| &event.text);
+        keys.extend(texts.filter(|text| is_shot_event(text)).cloned());
     }
     (!keys.is_empty()).then_some(keys)
 }
@@ -632,18 +618,18 @@ fn is_shot_event(text: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
 }
 
-/// The animation files `state` of the set `file` plays in turn. For a state machine that hands on
+/// The animation files `state` of `set` plays in turn. For a state machine that hands on
 /// no events of its own from its start, they are its variants' ([`gsf::entered`]). Else they are
 /// each state's that hands on its events ([`gsf::event_source`]), else its first, on by its
 /// `tr_onloop`. It stops at one it played or one that plays no file. The shadow knight's
 /// `spin_end` goes on to an `idle` its set plays by no source. `None` when the set lacks `state`,
 /// or past [`MAX_CLIPS`].
-fn chain(file: &GrannyFile, sources: &[Source], state: &str) -> Option<Vec<String>> {
-    let heard = |name: &str| gsf::event_source(file, name).ok().flatten();
-    let entered = (heard(state).is_none()).then(|| gsf::entered(file, state).ok());
+fn chain(set: &AnimationSet, state: &str) -> Option<Vec<String>> {
+    let heard = |name: &str| gsf::event_source(set, name).ok().flatten();
+    let entered = (heard(state).is_none()).then(|| gsf::entered(set, state).ok());
     let entered = entered.flatten().unwrap_or_default();
     if !entered.is_empty() {
-        let files = gsf::state_files(sources, state);
+        let files = set.files(state);
         let variant = |name: &str| files.iter().find(|(variant, _)| variant == name);
         return entered
             .iter()
@@ -657,39 +643,37 @@ fn chain(file: &GrannyFile, sources: &[Source], state: &str) -> Option<Vec<Strin
         if names.len() == MAX_CLIPS {
             return None;
         }
-        let files = gsf::state_files(sources, &name);
+        let files = set.files(&name);
         let source = heard(&name);
         let named = |s: &Source| s.path.last() == source.as_ref();
-        let picked =
-            (files.iter()).find(|(_, path)| sources.iter().any(|s| s.file == *path && named(s)));
+        let picked = (files.iter())
+            .find(|(_, path)| set.sources.iter().any(|s| s.file == *path && named(s)));
         match picked.or(files.first()) {
             Some((_, path)) => paths.push(path.clone()),
             None if names.is_empty() => return None,
             None => break,
         }
-        next = gsf::on_loop(file, &name).ok().flatten();
+        next = gsf::on_loop(set, &name).ok().flatten();
         names.push(name);
     }
     Some(paths)
 }
 
-/// What `state` of the set `file` plays, its animations as [`chain`] gives them. Their events
+/// What `state` of `set` plays, its animations as [`chain`] gives them. Their events
 /// among `keys` and `control` ([`CHANNEL`], [`INTERRUPTIBLE`], [`LEAP_EVENTS`]) are kept. For a
 /// creature of its own (`own`: its skeleton and the bones to follow), it also keeps its turning
 /// and pace, and those bones' paths. `None` when the set lacks it or an animation of it cannot be
 /// read. [`KeyTimes::keyed`] tells whether one holds a key or a path.
 fn played(
     install: &Install,
-    file: &GrannyFile,
-    sources: &[Source],
+    set: &AnimationSet,
     state: &str,
     (keys, control): (&[TextKey], &[&str]),
     own: Option<(&Skeleton, &BTreeMap<&str, usize>)>,
 ) -> Option<KeyTimes> {
     let mut clips = Vec::new();
-    for path in chain(file, sources, state)? {
-        let data = install.read(&path).ok()?;
-        let animation = Animation::read(&GrannyFile::parse(&data).ok()?).ok()?;
+    for path in chain(set, state)? {
+        let animation = install.animation(&path).ok()?;
         let duration = Some(animation.duration).filter(|d| d.is_finite() && *d >= 0.0)?;
         let control = |text: &str| {
             let turns = ROTATE.contains(&text) || text.starts_with(MOVESPEED);
@@ -731,7 +715,12 @@ fn root_drift(skeleton: &Skeleton, animation: &Animation) -> [f32; 2] {
     let Some(root) = skeleton.bones.iter().position(|bone| bone.parent.is_none()) else {
         return [0.0; 2];
     };
-    let at = |t: f32| Some(skeleton.pose(Some(animation), t).get(root)?.translation());
+    let motion = skeleton.motion(Some(animation), &[root]);
+    let mut pose = Vec::new();
+    let mut at = |t: f32| {
+        motion.pose(t, &mut pose);
+        Some(pose.first()?.translation())
+    };
     let (Some(from), Some(to)) = (at(0.0), at(animation.duration)) else {
         return [0.0; 2];
     };

@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use libretrv_content::blueprint::{self, Blueprint};
+use libretrv_content::share::share_out;
 
 use super::CaveData;
 use crate::delves::ground::templates::{Class, EDGE, Face, Grid, Template};
@@ -85,7 +86,6 @@ impl Kit {
         let [sx, sy, sz] = data.kits.shift;
         let mut grid = Grid::new();
         let mut anchors = Vec::new();
-        let mut written = std::collections::HashSet::new();
         for voxel in &file.voxels {
             let p = [voxel.pos[0] + sx, voxel.pos[1] + sy, voxel.pos[2] + sz];
             if p.iter().any(|v| !(-1..=EDGE).contains(v)) {
@@ -101,11 +101,10 @@ impl Kit {
             }
             let word = u32::from_be_bytes([voxel.flags, c.r, c.g, c.b]);
             grid.set(p, Some((voxel.block_type, word)));
-            written.insert(p);
         }
         for entity in &file.entities {
             let p = [entity.pos[0] + sx, entity.pos[1] + sy, entity.pos[2] + sz];
-            if written.contains(&p) {
+            if grid.get(p).is_some() {
                 grid.bodies.insert(p, Arc::from(entity.data.as_slice()));
             }
         }
@@ -272,9 +271,9 @@ impl CaveKits {
             for name in files.iter().filter_map(|path| stem(path)) {
                 *stems.entry(name).or_default() += 1;
             }
-            for path in files {
-                let Some(stem) = stem(&path) else {
-                    continue;
+            let read = share_out(&files, |path| -> Result<Option<Kit>, String> {
+                let Some(stem) = stem(path) else {
+                    return Ok(None);
                 };
                 // Two files of one name in one cave (ARCHIVE: B's lair/gears_00 and
                 // lair/gears_01 both hold a south_lair_gears) are told apart by their folder.
@@ -287,11 +286,15 @@ impl CaveKits {
                     stem
                 };
                 let bytes =
-                    std::fs::read(&path).map_err(|error| format!("{name}.blueprint: {error}"))?;
+                    std::fs::read(path).map_err(|error| format!("{name}.blueprint: {error}"))?;
                 let file = blueprint::decode(&bytes)
                     .map_err(|error| format!("{name}.blueprint: {error}"))?;
-                let kit = Kit::new(&name, &file, data)?;
-                kits.kits.insert(name, Arc::new(kit));
+                Kit::new(&name, &file, data).map(Some)
+            });
+            for kit in read {
+                if let Some(kit) = kit? {
+                    kits.kits.insert(kit.name.clone(), Arc::new(kit));
+                }
             }
             for name in data.stamp_names() {
                 if let Some(file) = airlock(&name) {

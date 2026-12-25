@@ -52,6 +52,19 @@ pub fn inflate_zlib(
     size_hint: usize,
     limit: usize,
 ) -> Result<Inflated, InflateError> {
+    inflate_sized(input, size_hint, limit, |_| None)
+}
+
+/// [`inflate_zlib`] of data whose start tells its size: once the hint's room is full, `size` of
+/// what is out gives the room to make, so that a large one is neither moved nor cleared again
+/// and again.
+pub(crate) fn inflate_sized(
+    input: &[u8],
+    size_hint: usize,
+    limit: usize,
+    size: impl FnOnce(&[u8]) -> Option<usize>,
+) -> Result<Inflated, InflateError> {
+    let mut size = Some(size);
     let mut inflater = Decompress::new(true);
     // One byte of room past the limit tells "exactly at the limit" apart from "too large".
     let hard_cap = limit.saturating_add(1);
@@ -63,7 +76,11 @@ pub fn inflate_zlib(
             return Err(InflateError::TooLarge { limit });
         }
         if out.len() == out.capacity() {
-            let room = out.capacity().max(4096).min(hard_cap - out.len());
+            let told = size.take().and_then(|size| size(&out));
+            let told = told.map(|size| size.min(reachable).saturating_sub(out.len()));
+            let room = told.filter(|&room| room > 0);
+            let room = room.unwrap_or(out.capacity().max(4096));
+            let room = room.min(hard_cap - out.len());
             out.reserve_exact(room);
         }
         let consumed = usize::try_from(inflater.total_in()).unwrap_or(usize::MAX);

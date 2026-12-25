@@ -44,6 +44,8 @@ pub const MAX_V5_PAYLOAD: usize = 64 << 20;
 
 /// `pos`, `size` and `count`: the part of the v5 payload before `start`.
 const V5_HEAD_LEN: usize = 28;
+/// Where the `count` lies.
+const V5_COUNT_AT: usize = V5_HEAD_LEN - 4;
 /// Where the gaps start, after the `i32 start`.
 const V5_GAPS_START: usize = V5_HEAD_LEN + 4;
 /// Length of an empty v5 placeholder payload.
@@ -377,9 +379,20 @@ fn decode_v34(data: &[u8], version: u32) -> Result<Blueprint, BlueprintError> {
 }
 
 fn decode_v5(data: &[u8]) -> Result<Blueprint, BlueprintError> {
+    decode_v5_payload(&v5_payload(data)?)
+}
+
+/// The inflated payload of the v5 file `data`.
+pub(crate) fn v5_payload(data: &[u8]) -> Result<Vec<u8>, BlueprintError> {
     let body = data.get(HEADER_LEN..).unwrap_or_default();
-    let payload = inflate::inflate_zlib(body, body.len().saturating_mul(8), MAX_V5_PAYLOAD)?;
-    decode_v5_payload(&payload.data)
+    // The arrays its header counts, and room for the entities of most files.
+    let size = |start: &[u8]| {
+        let count = Reader::at(start, V5_COUNT_AT).i32_le()?;
+        let arrays = usize::try_from(count).ok()?.checked_mul(10)?;
+        arrays.checked_add(V5_HEAD_LEN + 4096)
+    };
+    let payload = inflate::inflate_sized(body, 32 << 10, MAX_V5_PAYLOAD, size)?;
+    Ok(payload.data)
 }
 
 fn coordinate(value: i64) -> Result<i32, BlueprintError> {
@@ -388,115 +401,164 @@ fn coordinate(value: i64) -> Result<i32, BlueprintError> {
 
 /// Decodes an inflated v5 payload (everything after the 9-byte header, inflated).
 pub fn decode_v5_payload(payload: &[u8]) -> Result<Blueprint, BlueprintError> {
-    let mut r = Reader::new(payload);
-    let mut head = [0i32; 8];
-    for value in &mut head {
-        let at = r.pos();
-        *value = r.i32_le().ok_or(BlueprintError::Truncated {
-            what: "v5 header",
-            offset: at,
-        })?;
-    }
-    let [px, py, pz, sx, sy, sz, count, start] = head;
-    let pos = [px, py, pz];
-    let size = [sx, sy, sz];
-    if count == 0 {
-        // All 6,114 placeholders in 103-455 are exactly 32 zero bytes, with no entity section.
-        if payload.len() == V5_PLACEHOLDER_LEN && payload.iter().all(|&b| b == 0) {
-            return Ok(Blueprint {
-                version: 5,
-                origin: Some(pos),
-                bounds: None,
-                voxels: Vec::new(),
-                entities: Vec::new(),
-            });
-        }
-        return Err(BlueprintError::BadPlaceholder);
-    }
-    let count = usize::try_from(count).map_err(|_| BlueprintError::NegativeCount(count))?;
-    if size.iter().any(|&s| s <= 0) {
-        return Err(BlueprintError::BadSize(size));
-    }
-    let (wx, wy, wz) = (i64::from(sx), i64::from(sy), i64::from(sz));
-    let plane = wx * wz;
-    let volume = plane.checked_mul(wy).ok_or(BlueprintError::BadSize(size))?;
-
-    // Exact layout: 28 + 4*count (start and gaps) + 2*count (types) + 4*count (colours), then the
-    // entity section.
-    let arrays_end = count
-        .checked_mul(10)
-        .and_then(|n| n.checked_add(V5_HEAD_LEN))
-        .filter(|&end| end <= payload.len())
-        .ok_or(BlueprintError::Truncated {
-            what: "voxel arrays",
-            offset: payload.len(),
-        })?;
-    let gaps_end = V5_HEAD_LEN + 4 * count;
-    let types_end = gaps_end + 2 * count;
-    // Cannot fail after the `arrays_end` check; kept as errors rather than panicking slices.
-    let truncated = || BlueprintError::Truncated {
-        what: "voxel arrays",
-        offset: payload.len(),
-    };
-    let (gaps, _) = payload
-        .get(V5_GAPS_START..gaps_end)
-        .ok_or_else(truncated)?
-        .as_chunks::<4>();
-    let (types, _) = payload
-        .get(gaps_end..types_end)
-        .ok_or_else(truncated)?
-        .as_chunks::<2>();
-    let (colours, _) = payload
-        .get(types_end..arrays_end)
-        .ok_or_else(truncated)?
-        .as_chunks::<4>();
-
-    let mut voxels = Vec::with_capacity(count);
-    let mut index = i64::from(start);
-    let mut gaps = gaps.iter();
-    for (k, (block_type, colour)) in types.iter().zip(colours).enumerate() {
-        if k > 0 {
-            let gap = gaps.next().map_or(0, |g| i32::from_le_bytes(*g));
-            if gap < 1 {
-                return Err(BlueprintError::IndexNotIncreasing { voxel: k });
-            }
-            index = index.saturating_add(i64::from(gap));
-        }
-        if !(0..volume).contains(&index) {
-            return Err(BlueprintError::IndexOutOfRange {
-                voxel: k,
-                index,
-                volume,
-            });
-        }
-        let y = index / plane;
-        let z = (index % plane) / wx;
-        let x = index % wx;
-        let [b, g, red, w] = *colour;
-        voxels.push(Voxel {
-            pos: [
-                coordinate(i64::from(px) + x)?,
-                coordinate(i64::from(py) + y)?,
-                coordinate(i64::from(pz) + z)?,
-            ],
-            block_type: u16::from_le_bytes(*block_type),
-            colour: Colour { r: red, g, b },
-            flags: w,
+    let Some(packed) = Packed::read(payload)? else {
+        return Ok(Blueprint {
+            version: 5,
+            origin: Some([0; 3]),
+            bounds: None,
+            voxels: Vec::new(),
+            entities: Vec::new(),
         });
-    }
-    let entities = decode_entities(payload, arrays_end, pos)?;
-    let max = [
-        coordinate(i64::from(px) + wx - 1)?,
-        coordinate(i64::from(py) + wy - 1)?,
-        coordinate(i64::from(pz) + wz - 1)?,
-    ];
+    };
+    let mut voxels = Vec::with_capacity(packed.len());
+    packed.walk(|voxel| voxels.push(voxel))?;
     Ok(Blueprint {
         version: 5,
-        origin: Some(pos),
-        bounds: Some(BoundingBox { min: pos, max }),
+        origin: Some(packed.bounds.min),
+        bounds: Some(packed.bounds),
         voxels,
-        entities,
+        entities: packed.entities,
     })
+}
+
+/// An inflated v5 payload whose voxels are still packed, for a reader that walks them once and
+/// keeps none.
+pub(crate) struct Packed<'a> {
+    /// The declared grid.
+    pub(crate) bounds: BoundingBox,
+    pub(crate) entities: Vec<BlueprintEntity>,
+    /// The first voxel's linear index.
+    start: i64,
+    /// Each later voxel's distance from the one before it.
+    gaps: &'a [[u8; 4]],
+    types: &'a [[u8; 2]],
+    colours: &'a [[u8; 4]],
+}
+
+impl<'a> Packed<'a> {
+    /// The payload's header, arrays and entities; `None` for the empty placeholder.
+    pub(crate) fn read(payload: &'a [u8]) -> Result<Option<Self>, BlueprintError> {
+        let mut r = Reader::new(payload);
+        let mut head = [0i32; 8];
+        for value in &mut head {
+            let at = r.pos();
+            *value = r.i32_le().ok_or(BlueprintError::Truncated {
+                what: "v5 header",
+                offset: at,
+            })?;
+        }
+        let [px, py, pz, sx, sy, sz, count, start] = head;
+        let pos = [px, py, pz];
+        let size = [sx, sy, sz];
+        if count == 0 {
+            // All 6,114 placeholders in 103-455 are exactly 32 zero bytes, with no entity section.
+            if payload.len() == V5_PLACEHOLDER_LEN && payload.iter().all(|&b| b == 0) {
+                return Ok(None);
+            }
+            return Err(BlueprintError::BadPlaceholder);
+        }
+        let count = usize::try_from(count).map_err(|_| BlueprintError::NegativeCount(count))?;
+        if size.iter().any(|&s| s <= 0) {
+            return Err(BlueprintError::BadSize(size));
+        }
+        let (wx, wy, wz) = (i64::from(sx), i64::from(sy), i64::from(sz));
+        // Every linear index fits.
+        if (wx * wz).checked_mul(wy).is_none() {
+            return Err(BlueprintError::BadSize(size));
+        }
+
+        // Exact layout: 28 + 4*count (start and gaps) + 2*count (types) + 4*count (colours), then the
+        // entity section.
+        let arrays_end = count
+            .checked_mul(10)
+            .and_then(|n| n.checked_add(V5_HEAD_LEN))
+            .filter(|&end| end <= payload.len())
+            .ok_or(BlueprintError::Truncated {
+                what: "voxel arrays",
+                offset: payload.len(),
+            })?;
+        let gaps_end = V5_HEAD_LEN + 4 * count;
+        let types_end = gaps_end + 2 * count;
+        // Cannot fail after the `arrays_end` check; kept as errors rather than panicking slices.
+        let truncated = || BlueprintError::Truncated {
+            what: "voxel arrays",
+            offset: payload.len(),
+        };
+        let (gaps, _) = payload
+            .get(V5_GAPS_START..gaps_end)
+            .ok_or_else(truncated)?
+            .as_chunks::<4>();
+        let (types, _) = payload
+            .get(gaps_end..types_end)
+            .ok_or_else(truncated)?
+            .as_chunks::<2>();
+        let (colours, _) = payload
+            .get(types_end..arrays_end)
+            .ok_or_else(truncated)?
+            .as_chunks::<4>();
+
+        // The far corner first: a voxel inside the grid then has no coordinate out of range.
+        let max = [
+            coordinate(i64::from(px) + wx - 1)?,
+            coordinate(i64::from(py) + wy - 1)?,
+            coordinate(i64::from(pz) + wz - 1)?,
+        ];
+        Ok(Some(Self {
+            bounds: BoundingBox { min: pos, max },
+            entities: decode_entities(payload, arrays_end, pos)?,
+            start: i64::from(start),
+            gaps,
+            types,
+            colours,
+        }))
+    }
+
+    /// How many voxels it holds.
+    pub(crate) fn len(&self) -> usize {
+        self.types.len()
+    }
+
+    /// Gives `visit` each voxel in file order.
+    pub(crate) fn walk(&self, mut visit: impl FnMut(Voxel)) -> Result<(), BlueprintError> {
+        let [px, py, pz] = self.bounds.min;
+        let [wx, wy, wz] = self.bounds.size().map(|side| side as i64);
+        let plane = wx * wz;
+        let volume = plane * wy;
+        let mut index = self.start;
+        // The row the last voxel was in: its first index, its y and its z. A division a row, not a
+        // voxel.
+        let (mut row, mut row_y, mut row_z) = (0, py, pz);
+        let mut gaps = self.gaps.iter();
+        for (k, (block_type, colour)) in self.types.iter().zip(self.colours).enumerate() {
+            if k > 0 {
+                let gap = gaps.next().map_or(0, |g| i32::from_le_bytes(*g));
+                if gap < 1 {
+                    return Err(BlueprintError::IndexNotIncreasing { voxel: k });
+                }
+                index = index.saturating_add(i64::from(gap));
+            }
+            if !(0..volume).contains(&index) {
+                return Err(BlueprintError::IndexOutOfRange {
+                    voxel: k,
+                    index,
+                    volume,
+                });
+            }
+            if index >= row + wx {
+                row = index - index % wx;
+                row_y = py + (index / plane) as i32;
+                row_z = pz + (index % plane / wx) as i32;
+            }
+            let [b, g, red, w] = *colour;
+            visit(Voxel {
+                pos: [px + (index - row) as i32, row_y, row_z],
+                block_type: u16::from_le_bytes(*block_type),
+                colour: Colour { r: red, g, b },
+                flags: w,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// `u32 count`, then `count` x { svarint x, y, z, uleb len, len bytes }, ending at the last byte.
