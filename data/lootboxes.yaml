@@ -1031,10 +1031,18 @@ tables:
       - {p: 1, item: item/mount/ball_skull}                 # Sproingy Skull
       - {p: 1, item: item/mount/board_sarcophagus}          # Skyjacked Sarcophagus
       - {p: 1, item: item/mount/spider_pumpkin}             # Pumpkin Patch Poltergeist
-  # Giant's Winter Chest (adventure/icegiant): a Super Style Stash, the Rudolph Raptor ("winter styles" is no list) /
-  # the five penguins but Prefect / Prefect Penguin.
+  # Giant's Winter Chest (adventure/icegiant; wiki): a Super Style Stash or one of five winter pieces, the War Wreath,
+  # Slaying Sleigh, Reveling Chicaner, Party Hat and Rudolph Raptor Beanie, and no mount / the five penguins but
+  # Prefect / Prefect Penguin.
   lockbox_adventure_icegiant_common:
-    {src: odds-community, rows: [{p: 1, item: item/unlocker/style_omni}, {p: 1, item: item/mount/raptor_holiday}]}
+    src: wiki
+    rows:
+      - {p: 1, item: item/unlocker/style_omni}
+      - {p: 1, gear: {item: equipment/bow_warwreath}}
+      - {p: 1, gear: {item: equipment/pistol_slayingsleigh}}
+      - {p: 1, gear: {item: equipment/hat_xmashorns}}
+      - {p: 1, gear: {item: equipment/hat_party}}
+      - {p: 1, gear: {item: equipment/hat_xmasraptorbeanie}}
   lockbox_adventure_icegiant_uncommon:
     src: inferred
     rows:
