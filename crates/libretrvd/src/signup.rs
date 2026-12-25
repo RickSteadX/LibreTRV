@@ -2,6 +2,7 @@
 //! at a gate, its `AUTH_RESP1` and `AUTH_RESP2` sent and its follow-up in but its session not yet
 //! made, while.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,6 +37,32 @@ const APPROVAL_POLL: Duration = Duration::from_secs(2);
 /// How long an ended gate keeps the connection, so the client shows the last text rather than a
 /// lost connection at once; the client's own close ends it sooner.
 const LINGER: Duration = Duration::from_secs(15);
+
+/// Keeps the sign-up of `account` from lapsing while its login, of the ticket of digest `ticket`,
+/// waits in the login queue (`crate::queue`), where its player cannot type the code yet. Its time
+/// (`auth.signup_window`) starts again now and at every tenth of it, so that most of it is left at
+/// the code box. Runs until it is dropped.
+pub(crate) async fn keep_waiting(
+    shared: &Shared,
+    account: AccountId,
+    ticket: [u8; 32],
+) -> Infallible {
+    let window = shared.auth.signup_window;
+    let mut again = tokio::time::interval((window / 10_i32).unsigned_abs());
+    again.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        again.tick().await;
+        let now = OffsetDateTime::now_utc();
+        let until = now.saturating_add(window);
+        let kept = shared
+            .store
+            .call(move |store| store.auth().extend_sign_up(account, &ticket, now, until))
+            .await;
+        if !matches!(kept, Ok(Ok(()))) {
+            warn!(%account, "a queued sign-up's time was not extended");
+        }
+    }
+}
 
 /// What holds a login before its session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,8 +178,12 @@ fn enter(
 ) -> Result<Entry, StoreError> {
     let code = codes::digest(typed);
     let actor = Actor::server();
+    // Only a libre login is held at a gate, and it has a ticket.
+    let Some(ticket) = account.ticket else {
+        return Ok(Entry::Lapsed);
+    };
     if gate == Gate::Reset {
-        let (Some(code), Some(ticket)) = (code, account.ticket) else {
+        let Some(code) = code else {
             return Ok(Entry::Wrong);
         };
         let reset = store
@@ -162,9 +193,10 @@ fn enter(
     }
     let admission = rules.admission();
     if let Some(code) = code {
-        let done = store
-            .auth()
-            .complete_sign_up(actor, account.id, Some(code), admission, now);
+        let done =
+            store
+                .auth()
+                .complete_sign_up(actor, account.id, &ticket, Some(code), admission, now);
         match done {
             Ok(SignedUp::Created { approved, .. }) => return Ok(Entry::Joined { approved }),
             Ok(SignedUp::SetUp { account }) => return Ok(Entry::Bound(account)),
@@ -181,7 +213,7 @@ fn enter(
     }
     let named = store
         .auth()
-        .name_open_sign_up(actor, account.id, typed, admission, now);
+        .name_open_sign_up(actor, account.id, &ticket, typed, admission, now);
     refusal_or(named.map(|named| match named {
         Ok(approved) => Entry::Named {
             name: typed.to_owned(),

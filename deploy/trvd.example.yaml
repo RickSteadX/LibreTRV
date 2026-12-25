@@ -459,7 +459,8 @@ auth:
   # setup code never waits.
   approval: false
   # Minutes a sign-up begun in the login window has to get its code typed in the box (or, in open
-  # sign-up, its name) before it lapses and its login name is free again (1 to 1440).
+  # sign-up, its name) before it lapses and its login name is free again (1 to 1440). A wait in the
+  # login queue (limits.max_players) does not count.
   signup_window: 15
   # true: trvd's web page (listen.auth) offers its sign-up form too. The page's password change
   # is always there.

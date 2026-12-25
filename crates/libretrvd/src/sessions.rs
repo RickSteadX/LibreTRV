@@ -801,11 +801,21 @@ impl Registry {
                 return Err(CompleteError::Revoked);
             };
             slot.authenticating = None;
-            slot.session.replace(Arc::clone(&session))
+            let mut replaced = Vec::from_iter(slot.session.replace(Arc::clone(&session)));
+            // A sign-up that a setup code moved onto the account (`crate::signup`) plays under
+            // the client id it signed up with, in another slot.
+            slots.retain(|&glyph, slot| {
+                let same = |old: &mut Arc<Session>| old.account.id == session.account.id;
+                if glyph != claim.glyph {
+                    replaced.extend(slot.session.take_if(same));
+                }
+                slot.session.is_some() || slot.authenticating.is_some()
+            });
+            replaced
         };
         claim.done = true;
-        if let Some(old) = replaced {
-            self.finish(&old, "replaced by a new login of the account");
+        for old in &replaced {
+            self.finish(old, "replaced by a new login of the account");
         }
         info!(
             session = session.id,
@@ -1054,7 +1064,7 @@ impl Registry {
         }
     }
 
-    /// What `account deny` does to live state, after the store change: revokes a login of
+    /// What `account deny` and a ban do to live state, after the store change: revokes a login of
     /// Glyph account `glyph` that is past its store check, then ends every session of `account`.
     /// Returns how many sessions ended.
     pub(crate) fn deny(&self, glyph: Option<u64>, account: AccountId, reason: &str) -> usize {
@@ -1336,6 +1346,23 @@ mod tests {
             Phase::AwaitingWorld,
             "the old guard does not end the new session"
         );
+        assert_eq!(registry.summaries().len(), 1);
+    }
+
+    /// A player who came back with a setup code plays under its sign-up's client id; its next
+    /// login comes under the account's own.
+    #[test]
+    fn login_replaces_session_under_other_client_id() {
+        let registry = registry();
+        let claim = registry.begin_login(GLYPH + 1, 1).unwrap();
+        let (old, _old_as, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
+        let _grant = registry
+            .world_login(GLYPH + 1, WorldId(1), *resp1, 1, 1, None)
+            .unwrap();
+        let claim = registry.begin_login(GLYPH, 2).unwrap();
+        let (new, _new_as, _) = registry.complete_login(claim, account(), hub()).unwrap();
+        assert_eq!(old.phase(), Phase::Ended);
+        assert_eq!(new.phase(), Phase::AwaitingWorld);
         assert_eq!(registry.summaries().len(), 1);
     }
 

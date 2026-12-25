@@ -158,14 +158,15 @@ pub(crate) fn live(shared: &Shared) -> usize {
 
 /// Waits `place`'s turn on `conn`: the queue's first frame with the place, the
 /// place again as it changes, then, with `received`, `NM_RECV_LOGIN` (a sign-up gate after the
-/// queue sends its own first frame).
+/// queue sends its own first frame). `None` once the servers are locked: whoever passes the lock
+/// passes the queue too ([`passes`]), so none that waits may come in.
 pub(crate) async fn wait_turn(
     shared: &Arc<Shared>,
     conn: &mut Conn,
     connection: u64,
     place: Place,
     received: bool,
-) -> Result<Admission, ConnError> {
+) -> Result<Option<Admission>, ConnError> {
     let queue = Arc::clone(&shared.queue);
     let mut shown = match queue.turn(&place, live(shared)) {
         Ok(admission) => {
@@ -189,6 +190,7 @@ pub(crate) async fn wait_turn(
             () = shared.shutdown.cancelled() => return Err(ConnError::Ended("trvd is shutting down")),
             _ = keepalive.tick() => conn.send(&protocol::keepalive()).await?,
             _ = look.tick() => match queue.turn(&place, live(shared)) {
+                _ if shared.moderation.locked() => return Ok(None),
                 Ok(admission) => {
                     info!(connection, "a queued login's turn came");
                     if shown != 1 {
@@ -213,11 +215,11 @@ async fn finish(
     connection: u64,
     received: bool,
     admission: Admission,
-) -> Result<Admission, ConnError> {
+) -> Result<Option<Admission>, ConnError> {
     if received {
         conn.send(&protocol::login_received(connection)).await?;
     }
-    Ok(admission)
+    Ok(Some(admission))
 }
 
 #[cfg(test)]

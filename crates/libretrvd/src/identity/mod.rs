@@ -109,6 +109,13 @@ impl AuthSettings {
         self
     }
 
+    /// These settings with `auth.signup_window` as `window`, for tests.
+    #[must_use]
+    pub fn with_signup_window(mut self, window: time::Duration) -> Self {
+        self.signup_window = window;
+        self
+    }
+
     /// `config` with the ticket key read from its `secrets_dir` in libre mode.
     pub fn load(config: &AuthConfig) -> Result<Self, String> {
         let key = match config.mode {

@@ -444,20 +444,22 @@ fn spend(conn: &Connection, code: &CodeRow) -> Result<()> {
 }
 
 /// A new account for a sign-up: allowed, its first import skipped (nothing to import), with the
-/// client account id [`libre_wire_id`].
-fn new_account(conn: &Connection, now: OffsetDateTime) -> Result<AccountId> {
-    // The client account id needs the local id: a placeholder first, unique within the
-    // transaction.
+/// client account id [`libre_wire_id`]. Its id is past `last_dropped`'s: a login or a session of
+/// a dropped sign-up may still go by that one. The first account of all is account 1 all the same
+/// (deploy/INSTALL.md).
+fn new_account(conn: &Connection, last_dropped: i64, now: OffsetDateTime) -> Result<AccountId> {
+    let last: Option<i64> = conn.query_row("SELECT max(id) FROM accounts", [], |row| row.get(0))?;
+    let account = AccountId(last.map_or(1, |last| last.max(last_dropped) + 1));
     conn.execute(
-        "INSERT INTO accounts (glyph_account_id, allowed, import_state, import_kind,
+        "INSERT INTO accounts (id, glyph_account_id, allowed, import_state, import_kind,
              imported_at, created_at)
-         VALUES ('libre-sign-up', 1, 'imported', ?1, ?2, ?2)",
-        params![ImportKind::First, Ts(now)],
-    )?;
-    let account = AccountId(conn.last_insert_rowid());
-    conn.execute(
-        "UPDATE accounts SET glyph_account_id = ?2 WHERE id = ?1",
-        params![account, libre_wire_id(account).to_string()],
+         VALUES (?1, ?2, 1, 'imported', ?3, ?4, ?4)",
+        params![
+            account,
+            libre_wire_id(account).to_string(),
+            ImportKind::First,
+            Ts(now)
+        ],
     )?;
     Ok(account)
 }
@@ -523,15 +525,30 @@ fn refer(
     Ok(format!(", referred by account {inviter}"))
 }
 
-/// The provisional login of `account`, live at `now`.
-fn provisional(conn: &Connection, account: AccountId, now: OffsetDateTime) -> Result<Login> {
+/// The provisional login of `account`, live at `now`, for the holder of the ticket of digest
+/// `ticket`. A lapsed sign-up's tickets went with it, so its player cannot complete the sign-up of
+/// another who has the account id since.
+fn provisional(
+    conn: &Connection,
+    account: AccountId,
+    ticket: &[u8; 32],
+    now: OffsetDateTime,
+) -> Result<Login> {
+    let holds: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM auth_tickets
+             WHERE token_hash = ?1 AND account_id = ?2 AND revoked_at IS NULL)",
+        params![&ticket[..], account],
+        |row| row.get(0),
+    )?;
     login_of(conn, account)?
-        .filter(|login| login.provisional_until.is_some_and(|until| now < until))
+        .filter(|login| holds && login.provisional_until.is_some_and(|until| now < until))
         .ok_or(StoreError::Auth(AuthRefusal::Lapsed))
 }
 
-/// Deletes `account`'s login and tickets and, unless a row elsewhere refers to it, the account.
-fn drop_account(conn: &Connection, account: AccountId) -> Result<()> {
+/// Deletes `account`'s login and tickets and, unless a row elsewhere refers to it, the account,
+/// whose id `last_dropped` then keeps from the next sign-up ([`new_account`]).
+fn drop_account(conn: &Connection, last_dropped: &mut i64, account: AccountId) -> Result<()> {
+    *last_dropped = (*last_dropped).max(account.0);
     conn.execute("DELETE FROM auth_tickets WHERE account_id = ?1", [account])?;
     conn.execute(
         "DELETE FROM account_logins WHERE account_id = ?1",
@@ -604,7 +621,7 @@ impl Auth<'_> {
                 if owner.is_some() {
                     return Err(StoreError::Auth(AuthRefusal::NameTaken));
                 }
-                let account = new_account(&tx, now)?;
+                let account = new_account(&tx, self.store.last_dropped, now)?;
                 let approved = !admission.approval;
                 tx.execute(
                     "INSERT INTO account_logins (account_id, login_name, password_hash, approved,
@@ -653,7 +670,7 @@ impl Auth<'_> {
         if name_owner(&tx, login_name)?.is_some() {
             return Err(StoreError::Auth(AuthRefusal::NameTaken));
         }
-        let account = new_account(&tx, now)?;
+        let account = new_account(&tx, self.store.last_dropped, now)?;
         tx.execute(
             "INSERT INTO account_logins (account_id, login_name, password_hash, approved,
                  created_at, changed_at, provisional_until)
@@ -680,7 +697,7 @@ impl Auth<'_> {
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         for account in &lapsed {
-            drop_account(&tx, *account)?;
+            drop_account(&tx, &mut self.store.last_dropped, *account)?;
         }
         tx.commit()?;
         if !lapsed.is_empty() {
@@ -692,18 +709,38 @@ impl Auth<'_> {
         Ok(lapsed.len())
     }
 
-    /// Completes `account`'s provisional login with the code typed in the name box (its
-    /// [`digest`]), or without one in open sign-up.
+    /// Moves the end of `account`'s provisional login, held under the ticket of digest `ticket`,
+    /// to `until`.
+    pub fn extend_sign_up(
+        &mut self,
+        account: AccountId,
+        ticket: &[u8; 32],
+        now: OffsetDateTime,
+        until: OffsetDateTime,
+    ) -> Result<()> {
+        let tx = self.store.conn.transaction()?;
+        provisional(&tx, account, ticket, now)?;
+        tx.execute(
+            "UPDATE account_logins SET provisional_until = ?2 WHERE account_id = ?1",
+            params![account, Ts(until)],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Completes `account`'s provisional login, held under the ticket of digest `ticket`, with the
+    /// code typed in the name box (its [`digest`]), or without one in open sign-up.
     pub fn complete_sign_up(
         &mut self,
         actor: Actor,
         account: AccountId,
+        ticket: &[u8; 32],
         code: Option<[u8; 32]>,
         admission: Admission,
         now: OffsetDateTime,
     ) -> Result<SignedUp> {
         let tx = self.store.conn.transaction()?;
-        provisional(&tx, account, now)?;
+        provisional(&tx, account, ticket, now)?;
         let code = match code {
             Some(digest) => Some(live_code(&tx, &digest, admission, now)?),
             None if admission.open => None,
@@ -720,7 +757,7 @@ impl Auth<'_> {
                     params![account, target, Ts(now)],
                 )?;
                 let revoked = revoke_all(&tx, target, now)?;
-                drop_account(&tx, account)?;
+                drop_account(&tx, &mut self.store.last_dropped, account)?;
                 let note = format!(
                     "login set by a setup code in game; {revoked} ticket(s) revoked; sign-up {account} dropped"
                 );
@@ -753,13 +790,14 @@ impl Auth<'_> {
         Ok(done)
     }
 
-    /// Completes `account`'s provisional login in open sign-up with the name its player chose in
-    /// the name box ([`crate::Accounts::choose_name`]'s rules), in one step: named and whole, or
+    /// Completes `account`'s provisional login, held under the ticket of digest `ticket`, in open
+    /// sign-up with the name its player chose in the name box ([`crate::Accounts::choose_name`]'s rules), in one step: named and whole, or
     /// neither. The inner `Err` is the name's refusal. Returns whether the account is approved.
     pub fn name_open_sign_up(
         &mut self,
         actor: Actor,
         account: AccountId,
+        ticket: &[u8; 32],
         name: &str,
         admission: Admission,
         now: OffsetDateTime,
@@ -768,7 +806,7 @@ impl Auth<'_> {
             return Err(StoreError::Auth(AuthRefusal::CodeRequired));
         }
         let tx = self.store.conn.transaction()?;
-        provisional(&tx, account, now)?;
+        provisional(&tx, account, ticket, now)?;
         if let Err(refusal) = accounts::choose_name_in(&tx, actor, account, name)? {
             return Ok(Err(refusal));
         }
@@ -1414,6 +1452,95 @@ mod tests {
         ));
         let codes = store.auth().codes().unwrap();
         assert_eq!((codes[0].uses, codes[0].uses_left), (1, 0));
+    }
+
+    /// A player who came back with a setup code plays on under its sign-up's client id, so the next
+    /// sign-up must not get that one.
+    #[test]
+    fn dropped_sign_up_id_not_reused() {
+        let mut store = Store::open_in_memory().unwrap();
+        let old = store.accounts().allow(admin(), "123456789", None).unwrap();
+        let setup = NewCode {
+            kind: CodeKind::Setup,
+            code: digest("SETUP"),
+            account: Some(old.id),
+            uses: 1,
+            expires_at: None,
+            note: None,
+            inviter: None,
+            claim: None,
+        };
+        store.auth().create_code(admin(), &setup).unwrap();
+        let admission = Admission {
+            open: false,
+            invites: true,
+            approval: false,
+        };
+        let now = ts::now();
+        let until = now + time::Duration::minutes(15);
+        let begun = store.auth().begin_sign_up("back", HASH, until).unwrap();
+        let ticket = digest("ticket");
+        let issued = (store.auth()).issue_ticket(begun.account, &ticket, None, now, until, None);
+        issued.unwrap();
+        let done = store.auth().complete_sign_up(
+            Actor::server(),
+            begun.account,
+            &ticket,
+            Some(digest("SETUP")),
+            admission,
+            now,
+        );
+        assert_eq!(done.unwrap(), SignedUp::SetUp { account: old.id });
+        assert_eq!(store.accounts().get(begun.account).unwrap(), None);
+        let next = store.auth().begin_sign_up("newbie", HASH, until).unwrap();
+        assert_ne!(next.wire_id, begun.wire_id);
+    }
+
+    /// On a new server the second sign-up gets the lapsed first one's account id: the first
+    /// player's late invite must neither complete it nor be spent.
+    #[test]
+    fn late_code_completes_no_other_sign_up() {
+        let mut store = Store::open_in_memory().unwrap();
+        let invite = NewCode {
+            kind: CodeKind::Invite,
+            code: digest("INVITE"),
+            account: None,
+            uses: 1,
+            expires_at: None,
+            note: None,
+            inviter: None,
+            claim: None,
+        };
+        store.auth().create_code(admin(), &invite).unwrap();
+        let now = ts::now();
+        let later = now + time::Duration::hours(1);
+        let mut begin = |name: &str, until| {
+            let begun = store.auth().begin_sign_up(name, HASH, until).unwrap();
+            let ticket = digest(name);
+            let issued = store
+                .auth()
+                .issue_ticket(begun.account, &ticket, None, now, later, None);
+            issued.unwrap();
+            (begun.account, ticket)
+        };
+        let (late, late_ticket) = begin("late", now);
+        let (account, ticket) = begin("newbie", later);
+        assert_eq!(late, account);
+        let admission = Admission {
+            open: false,
+            invites: true,
+            approval: false,
+        };
+        let mut complete = |ticket| {
+            let code = Some(digest("INVITE"));
+            (store.auth()).complete_sign_up(Actor::server(), account, ticket, code, admission, now)
+        };
+        let refused = complete(&late_ticket);
+        assert!(matches!(
+            refused,
+            Err(StoreError::Auth(AuthRefusal::Lapsed))
+        ));
+        assert!(matches!(complete(&ticket), Ok(SignedUp::Created { .. })));
     }
 
     #[test]

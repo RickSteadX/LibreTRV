@@ -159,9 +159,9 @@ impl Backend {
         let now = OffsetDateTime::now_utc();
         let ends_at = minutes.map(|minutes| now + time::Duration::minutes(i64::from(minutes)));
         let channel = channel.map(mute_channel);
-        let sanction = self
+        let (glyph, sanction) = self
             .store(move |store| {
-                existing(store, id)?;
+                let glyph = existing(store, id)?.glyph_account_id().parse::<u64>().ok();
                 let new = NewSanction {
                     kind,
                     channel,
@@ -169,14 +169,14 @@ impl Backend {
                     ends_at,
                 };
                 let row = store.moderation().sanction(actor, id, &new)?;
-                sanction_info(store, &row, now)
+                Ok((glyph, sanction_info(store, &row, now)?))
             })
             .await?;
         let online = match kind {
             SanctionKind::Ban => {
                 self.shared
                     .registry
-                    .end_account(id, "an admin banned the account")
+                    .deny(glyph, id, "an admin banned the account")
                     > 0
             }
             // Its trade or listing at a post ends, and its player is told

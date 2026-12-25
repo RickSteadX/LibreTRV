@@ -6,10 +6,17 @@ mod support;
 
 use std::time::Duration;
 
+use libretrv_admin::results::{IssuedTicket, Sanctioned, ServerState};
+use libretrv_admin::{AccountParams, AccountRef, BanParams, LockParams, Request};
+use libretrv_client::TestIdentity;
 use libretrv_codec::Message;
 use libretrv_codec::generated::exe_103_457 as wire;
+use libretrv_store::auth::{CodeKind, NewCode, digest};
 use libretrv_store::{Actor, Store};
+use libretrvd::reading;
 
+use support::e2e::{config_for, login_with};
+use support::web::post;
 use support::*;
 
 const GLYPH_A: u64 = 900_000_000_000_961;
@@ -91,4 +98,126 @@ async fn full_server_queues_logins() {
     );
     drop(b);
     harness.wait_for_sessions(0).await;
+}
+
+/// A new player's sign-up outlives a queue longer than `auth.signup_window`: its code is taken
+/// once its turn comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_sign_up_does_not_lapse() {
+    let key = [9; libretrv_codec::SIGNING_KEY_LEN];
+    let window = time::Duration::seconds(3);
+    let harness = Harness::start_with(Options {
+        auth: Some(libretrvd::AuthSettings::libre(&key).with_signup_window(window)),
+        prepare: Some(Box::new(|store| {
+            accounts(store);
+            let invite = NewCode {
+                kind: CodeKind::Invite,
+                code: digest("ABCDE23456"),
+                account: None,
+                uses: 1,
+                expires_at: None,
+                note: None,
+                inviter: None,
+                claim: None,
+            };
+            let admin = Actor::Admin { uid: 1, pid: 1 };
+            store.auth().create_code(admin, &invite).unwrap();
+        })),
+        ..harness_with(libretrvd::Limits {
+            max_players: Some(1),
+            ..libretrvd::Limits::default()
+        })
+    })
+    .await;
+    let mut admin = harness.admin().await;
+    let issued: IssuedTicket = admin
+        .call_as(&Request::AuthTicket(AccountParams {
+            account: AccountRef::Id(libretrv_admin::AccountId(1)),
+        }))
+        .await
+        .unwrap();
+    let a = config_for(TestIdentity::issued(&issued.ticket).unwrap());
+    let a = login_with(harness.as_addr(), a).await;
+    let leave = async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        a.close().await;
+    };
+    let body = "username=Newbie&password=correct+horse&channel=131";
+    let asked = post(harness.auth_addr(), "/auth/v1_2", body).await;
+    assert_eq!(asked.status, 200, "a new name begins a sign-up");
+    let mut b = config_for(TestIdentity::issued(&asked.body).unwrap());
+    b.timeouts.stage = Duration::from_secs(20);
+    // One entry ahead of the box's answers.
+    b.names = ["ABCDE23456", "Newbie", "spare"].map(str::to_owned).into();
+    let (b, ()) = tokio::join!(login_with(harness.as_addr(), b), leave);
+    b.close().await;
+}
+
+/// B's login up to its place in the queue.
+async fn queue_b(harness: &Harness) -> Client {
+    let ticket = ticket(GLYPH_B, EMAIL_B);
+    let mut conn = Client::connect(harness.as_addr()).await;
+    assert!(as_handshake(&mut conn, VERSION).await);
+    conn.send_login(&auth_login(GLYPH_B, &ticket)).await;
+    conn.expect(wire::AuthResp1::TYPE_ID).await;
+    let resp2 = conn.expect(wire::AuthResp2::TYPE_ID).await;
+    let resp2 = wire::AuthResp2::from_raw(&resp2).unwrap();
+    conn.send_raw_pair(&login_followup(GLYPH_B, resp2.followup_token.unwrap()))
+        .await;
+    let place = told(&mut conn, |inner| {
+        matches!(inner, wire::NetNmInner::NmLoginQueue(_))
+    });
+    place.await;
+    conn
+}
+
+/// Reads on until the AS sends a `NET_NM` that `wanted` takes; a world assignment never comes.
+async fn told(conn: &mut Client, wanted: impl Fn(&wire::NetNmInner) -> bool) {
+    loop {
+        let message = conn.expect(wire::NetNm::TYPE_ID).await;
+        assert!(reading::parse_world_assignment(&message).is_none());
+        if wanted(&wire::NetNm::from_raw(&message).unwrap().inner().unwrap()) {
+            return;
+        }
+    }
+}
+
+/// A login waiting in the queue hears at once that the servers were locked; one whose account
+/// was banned meanwhile is refused at its turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_keeps_locked_and_banned_out() {
+    let harness = Harness::start_with(harness_with(libretrvd::Limits {
+        max_players: Some(1),
+        ..libretrvd::Limits::default()
+    }))
+    .await;
+    let mut admin = harness.admin().await;
+    let a = enter(&harness, GLYPH_A, EMAIL_A, 94).await;
+
+    let mut b = queue_b(&harness).await;
+    let lock = |on| Request::ServerLock(LockParams { on });
+    let _: ServerState = admin.call_as(&lock(true)).await.unwrap();
+    let locked = |inner: &wire::NetNmInner| match inner {
+        wire::NetNmInner::NmWorldInfo(info) => {
+            info.unknown_0 == Some(libretrvd::protocol::SERVERS_LOCKED)
+        }
+        _ => false,
+    };
+    told(&mut b, locked).await;
+    drop(b);
+    let _: ServerState = admin.call_as(&lock(false)).await.unwrap();
+
+    let mut b = queue_b(&harness).await;
+    let ban = Request::AccountBan(BanParams {
+        account: AccountRef::Id(libretrv_admin::AccountId(2)),
+        reason: "spam".to_owned(),
+        minutes: None,
+    });
+    let _: Sanctioned = admin.call_as(&ban).await.unwrap();
+    drop(a);
+    let refused = |inner: &wire::NetNmInner| match inner {
+        wire::NetNmInner::NmRequestName(name) => name.unknown_0 == Some(2),
+        _ => false,
+    };
+    told(&mut b, refused).await;
 }

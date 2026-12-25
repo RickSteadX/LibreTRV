@@ -130,6 +130,13 @@ async fn run(shared: &Arc<Shared>, stream: TcpStream, peer: IpAddr, conn_id: u64
     };
     let session = Arc::clone(&accepted.session);
     session.set_address(peer);
+    if shared.moderation.denies(peer) {
+        conn.end_reason("login_refused");
+        shared
+            .registry
+            .end(&session, "an admin denied its address during the login");
+        return;
+    }
     crate::moderation::logged_in_from(shared, session.account.id, peer).await;
     if let Err(error) = notify(shared, &mut conn, &accepted).await {
         conn.end_reason("login_unfinished");
@@ -197,9 +204,18 @@ async fn wait_queue(shared: &Arc<Shared>, conn: &mut Conn, login: QueuedLogin) -
         place: at,
     } = login;
     let connection = reserved.id;
-    let turn = crate::queue::wait_turn(shared, conn, connection, at, gate.is_none());
-    let admission = match turn.await {
-        Ok(admission) => admission,
+    let ticket = account.ticket.unwrap_or_default();
+    let turn = tokio::select! {
+        turn = crate::queue::wait_turn(shared, conn, connection, at, gate.is_none()) => turn,
+        never = crate::signup::keep_waiting(shared, account.id, ticket),
+            if gate == Some(crate::signup::Gate::SignUp) => match never {},
+    };
+    let admission = match turn {
+        Ok(Some(admission)) => admission,
+        Ok(None) => {
+            drop(claim);
+            return refuse_held(shared, conn, connection, Refusal::Locked(account.id)).await;
+        }
         Err(error) => {
             conn.end_reason("login_queued");
             info!(%error, "the login ended in the login queue");
@@ -220,7 +236,7 @@ async fn wait_queue(shared: &Arc<Shared>, conn: &mut Conn, login: QueuedLogin) -
         };
         return pass_gate(shared, conn, held).await;
     }
-    let placed = place(shared, claim, account, reserved, glyph, None).await;
+    let placed = place_held(shared, claim, account, reserved, glyph, None).await;
     drop(admission);
     match placed {
         Ok(placed) => Some(Accepted {
@@ -228,12 +244,7 @@ async fn wait_queue(shared: &Arc<Shared>, conn: &mut Conn, login: QueuedLogin) -
             masked,
             ..placed
         }),
-        Err(refusal) => {
-            conn.end_reason("login_refused");
-            refusal.log();
-            let _ = conn.send(&protocol::login_refused(connection)).await;
-            None
-        }
+        Err(refusal) => refuse_held(shared, conn, connection, refusal).await,
     }
 }
 
@@ -261,7 +272,7 @@ async fn pass_gate(shared: &Arc<Shared>, conn: &mut Conn, login: HeldLogin) -> O
         NameBox::Named => Some(Naming::Chosen),
         NameBox::Closed => None,
     };
-    let placed = place(shared, claim, passed.account, held.reserved, glyph, naming).await;
+    let placed = place_held(shared, claim, passed.account, held.reserved, glyph, naming).await;
     drop(admission);
     match placed {
         Ok(placed) => Some(Accepted {
@@ -269,12 +280,78 @@ async fn pass_gate(shared: &Arc<Shared>, conn: &mut Conn, login: HeldLogin) -> O
             masked,
             ..placed
         }),
-        Err(refusal) => {
-            conn.end_reason("login_refused");
-            refusal.log();
-            let _ = conn.send(&protocol::login_refused(connection)).await;
-            None
-        }
+        Err(refusal) => refuse_held(shared, conn, connection, refusal).await,
+    }
+}
+
+/// [`place`] for a login that was held, in the queue or at a gate: what [`login`] checked is
+/// checked again first, for an admin may have locked the servers, banned the account or revoked
+/// its tickets since.
+async fn place_held(
+    shared: &Arc<Shared>,
+    claim: LoginClaim,
+    account: AccountInfo,
+    reserved: Reserved,
+    glyph: u64,
+    naming: Option<Naming>,
+) -> Result<Accepted, Refusal> {
+    let (id, ticket) = (account.id, account.ticket);
+    let check = move |store: &mut Store| {
+        // A setup code typed at the gate deleted the sign-up's own ticket.
+        let row = match ticket {
+            Some(ticket) => store.auth().ticket(&ticket)?,
+            None => None,
+        };
+        let revoked = row.is_some_and(|row| row.revoked_at.is_some());
+        Ok::<_, StoreError>((revoked, check_account_id(store, id)?))
+    };
+    let (revoked, decision) = (shared.store.call(check).await)
+        .map_err(|gone| Refusal::Store(gone.to_string()))?
+        .map_err(|error| Refusal::Store(error.to_string()))?;
+    decision.local()?;
+    if revoked {
+        return Err(Refusal::Issued(TicketRefusal::Revoked));
+    }
+    check_lock(shared, id).await?;
+    place(shared, claim, account, reserved, glyph, naming).await
+}
+
+/// Ends a held login that was refused: its `AUTH_RESP2` is long sent and its follow-up in, so
+/// `NET_NM` alone tells its player.
+async fn refuse_held(
+    shared: &Shared,
+    conn: &mut Conn,
+    connection: u64,
+    refusal: Refusal,
+) -> Option<Accepted> {
+    conn.end_reason("login_refused");
+    refusal.log();
+    let told = match refusal {
+        Refusal::Locked(_) => protocol::login_locked(connection),
+        _ => protocol::login_refused(connection),
+    };
+    if conn.send(&told).await.is_ok() {
+        linger(shared, conn).await;
+    }
+    None
+}
+
+/// Refuses a login of `account` while the servers are locked, unless it passes the lock
+/// (`crate::moderation::passes_lock`).
+async fn check_lock(shared: &Arc<Shared>, account: AccountId) -> Result<(), Refusal> {
+    if !shared.moderation.locked() {
+        return Ok(());
+    }
+    let checking = Arc::clone(shared);
+    let passes = shared
+        .store
+        .call(move |store| crate::moderation::passes_lock(&checking, store, account))
+        .await
+        .unwrap_or(false);
+    if passes {
+        Ok(())
+    } else {
+        Err(Refusal::Locked(account))
     }
 }
 
@@ -286,6 +363,19 @@ pub(crate) enum AccountDecision {
     Banned(AccountId),
     NeedsRelay(AccountId, ImportState),
     Local(AccountInfo),
+}
+
+impl AccountDecision {
+    /// The account, when it may log in.
+    fn local(self) -> Result<AccountInfo, Refusal> {
+        match self {
+            Self::Unknown => Err(Refusal::Issued(TicketRefusal::Account)),
+            Self::Denied(id) => Err(Refusal::Denied(id)),
+            Self::Banned(id) => Err(Refusal::Banned(id)),
+            Self::NeedsRelay(id, state) => Err(Refusal::ImportNeeded(id, state)),
+            Self::Local(account) => Ok(account),
+        }
+    }
 }
 
 /// Why a login was refused.
@@ -513,33 +603,19 @@ async fn login(
         .map_err(|error| Refusal::Store(error.to_string()))?;
     let (decision, admitted) = checked.map_err(Refusal::Issued)?;
     let account = match decision {
-        AccountDecision::Unknown if libre => return Err(Refusal::Issued(TicketRefusal::Account)),
-        AccountDecision::Unknown => {
+        AccountDecision::Unknown if !libre => {
             let token = shared.pending.record(glyph).ok();
             return Err(Refusal::Unknown {
                 glyph: masked,
                 token,
             });
         }
-        AccountDecision::Denied(id) => return Err(Refusal::Denied(id)),
-        AccountDecision::Banned(id) => return Err(Refusal::Banned(id)),
-        AccountDecision::NeedsRelay(id, state) => return Err(Refusal::ImportNeeded(id, state)),
-        AccountDecision::Local(account) => AccountInfo {
+        decision => AccountInfo {
             ticket: admitted.map(|admitted| admitted.digest),
-            ..account
+            ..decision.local()?
         },
     };
-    if shared.moderation.locked() {
-        let (id, checking) = (account.id, Arc::clone(shared));
-        let passes = shared
-            .store
-            .call(move |store| crate::moderation::passes_lock(&checking, store, id))
-            .await
-            .unwrap_or(false);
-        if !passes {
-            return Err(Refusal::Locked(id));
-        }
-    }
+    check_lock(shared, account.id).await?;
     // Past `limits.max_players` the login waits its turn after its follow-up (crate::queue).
     let admission = match shared.queue.admit_now(crate::queue::live(shared)) {
         Some(admission) => Some(admission),
@@ -914,8 +990,7 @@ enum Told {
 
 /// Tells a refused login it was refused, as far as the client can show it. It sends throwaway
 /// `AUTH_RESP1` and `AUTH_RESP2` (a ban's result in it, [`Told::Banned`]) and awaits the
-/// follow-up. Then it sends `NM_REQUEST_NAME {0: 2}` or `NM_WORLD_INFO {0: 3}`. It keeps the
-/// connection until the client closes it or [`REFUSAL_LINGER`] passes.
+/// follow-up. Then it sends `NM_REQUEST_NAME {0: 2}` or `NM_WORLD_INFO {0: 3}` and [`linger`]s.
 async fn tell_refused(shared: &Shared, conn: &mut Conn, conn_id: u64, told: Told) {
     let (Ok(resp1), Ok(followup)) = (
         Token::positive_i63(),
@@ -948,6 +1023,11 @@ async fn tell_refused(shared: &Shared, conn: &mut Conn, conn_id: u64, told: Told
         }
     }
     debug!("the refusal was told; waiting for the client to close");
+    linger(shared, conn).await;
+}
+
+/// Keeps a told refusal's connection until the client closes it or [`REFUSAL_LINGER`] passes.
+async fn linger(shared: &Shared, conn: &mut Conn) {
     let closed = async { while conn.recv().await.is_ok() {} };
     tokio::select! {
         () = shared.shutdown.cancelled() => {}

@@ -215,6 +215,9 @@ impl Default for StoreOptions {
 pub struct Store {
     conn: Connection,
     options: StoreOptions,
+    /// The highest id among the accounts of sign-ups dropped since the store was opened
+    /// ([`auth`]), 0 before the first.
+    last_dropped: i64,
 }
 
 impl Store {
@@ -262,7 +265,11 @@ impl Store {
         }
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
         migrate::run(&mut conn)?;
-        Ok(Self { conn, options })
+        Ok(Self {
+            conn,
+            options,
+            last_dropped: 0,
+        })
     }
 
     /// The database file, `None` for an in-memory database: another [`Store::open`] of it is a
