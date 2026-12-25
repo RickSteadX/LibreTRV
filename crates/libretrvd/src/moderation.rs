@@ -216,14 +216,12 @@ pub(crate) fn passes_lock(shared: &Shared, store: &mut Store, account: AccountId
     if shared.chat_accounts.contains(account) || shared.chat_moderators.contains(&account) {
         return true;
     }
-    let Ok(profile) = store.profile().load(account) else {
-        return false;
-    };
-    let extra = profile.meta.and_then(|row| row.value.extra);
-    let privilege = extra
-        .as_ref()
-        .and_then(|extra| extra.get(crate::world::host::PRIVILEGE_KEY))
-        .and_then(serde_json::Value::as_i64)
+    let privilege = store
+        .profile()
+        .extra(account, crate::world::host::PRIVILEGE_KEY)
+        .ok()
+        .flatten()
+        .and_then(|privilege| privilege.as_i64())
         .unwrap_or(0);
     privilege >= crate::world::host::STAFF_PRIVILEGE
 }

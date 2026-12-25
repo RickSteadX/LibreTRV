@@ -160,3 +160,15 @@ fn reset_snapshots_then_removes() {
     // Another account's items stay.
     assert_eq!(store.items().load(other).unwrap(), rows[..1]);
 }
+
+#[test]
+fn ledger_prune_goes_in_parts() {
+    let (mut store, account) = store_with_account();
+    for slot in 0..3 {
+        let rows = [row(BAG, slot, "item/zq_potion", 1)];
+        store.items().write(account, &rows, &[]).unwrap();
+    }
+    assert_eq!(store.ledger().prune(1, 2).unwrap(), 0, "none is a day old");
+    assert_eq!(store.ledger().prune(0, 2).unwrap(), 2);
+    assert_eq!(store.ledger().prune(0, 2).unwrap(), 1);
+}

@@ -1015,6 +1015,13 @@ impl WorldHost {
         };
         let (mut accounts_granted, mut styles_granted) = (0_usize, 0_usize);
         for account in accounts.iter().map(|account| account.id) {
+            // Few accounts own such a costume; the rows of the others are not read.
+            let costume = CollectionKindName::Costume.as_str();
+            let skins = store.profile().collection_keys(account, costume);
+            let has_pieces = |skin: &String| pieces.keys().any(|of| of.eq_ignore_ascii_case(skin));
+            if skins.is_ok_and(|skins| !skins.iter().any(has_pieces)) {
+                continue;
+            }
             let earned = self.stored_collected(store, account);
             let owned = pieces.iter().filter(|(skin, _)| earned.holds(SKIN, skin));
             let given = owned.flat_map(|(_, styles)| styles);

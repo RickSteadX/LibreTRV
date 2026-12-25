@@ -55,16 +55,23 @@ impl WorldThread {
 /// How often [`serve_checkpoints`] copies the WAL back into the database file.
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(30);
 
-/// The world connections' checkpoints: every [`CHECKPOINT_EVERY`] until trvd stops,
-/// on a connection of its own to the database at `path`.
+/// Every connection's checkpoints: every [`CHECKPOINT_EVERY`] until trvd stops, on a connection of
+/// its own to the database at `path`.
 pub(crate) fn serve_checkpoints(shared: &crate::server::Shared, path: PathBuf) {
     let stop = shared.shutdown.clone();
+    let store_thread = shared.store.clone();
     shared.tracker.spawn(async move {
         let opened = tokio::task::spawn_blocking(move || Store::open(path)).await;
         let Ok(Ok(mut store)) = opened else {
             warn!("the checkpoint connection did not open; the world connections' WAL grows");
             return;
         };
+        // The store thread's own checkpoints would hold up its jobs, and leave the WAL's restart to
+        // a world's commit ([`Store::checkpoint`]).
+        let stopped = store_thread.call(|store| store.stop_auto_checkpoints());
+        if !matches!(stopped.await, Ok(Ok(()))) {
+            warn!("the store thread goes on making checkpoints of its own");
+        }
         loop {
             tokio::select! {
                 () = stop.cancelled() => break,
@@ -79,7 +86,8 @@ pub(crate) fn serve_checkpoints(shared: &crate::server::Shared, path: PathBuf) {
             };
             store = back;
             match done {
-                Ok((frames, copied)) => debug!(frames, copied, "the WAL was checkpointed"),
+                Ok(Some((frames, copied))) => debug!(frames, copied, "the WAL was checkpointed"),
+                Ok(None) => {}
                 Err(error) => warn!(%error, "a WAL checkpoint failed; the next one tries again"),
             }
         }

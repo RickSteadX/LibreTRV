@@ -9,9 +9,9 @@ use std::time::Instant;
 use libretrv_content::tables::{DamageInfo, Modifier, SPROUT_KIND};
 use libretrv_store::{
     Aabb, AccountId, Actor, AreaId, AuditRecord, ItemRow, NewObject, NewWorld, ObjectId,
-    ProfileMeta, ProtectedArea, Store, StoreError, World, WorldId, WorldKind,
+    ProtectedArea, Store, StoreError, World, WorldId, WorldKind,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tracing::{debug, error, info, warn};
 
 use crate::ability_entities::NO_LOOT;
@@ -807,34 +807,6 @@ pub struct UnsavedItems {
 #[derive(Debug)]
 pub struct UnsavedCornerstones(Vec<Saving>);
 
-/// Writes `value` into `account`'s profile `extra` under `key` (the quick slots'
-/// [`QUICK_SLOTS_KEY`], the cornerstone settings' [`cornerstone::SETTINGS_KEY`]), keeping its other
-/// keys.
-fn write_extra(
-    store: &mut Store,
-    account: AccountId,
-    key: &str,
-    value: Value,
-) -> Result<(), WorldError> {
-    let mut meta = store
-        .profile()
-        .load(account)?
-        .meta
-        .map(|tracked| tracked.value)
-        .unwrap_or_default();
-    let mut extra = meta
-        .extra
-        .take()
-        .filter(Value::is_object)
-        .unwrap_or_else(|| Value::Object(Map::new()));
-    if let Some(object) = extra.as_object_mut() {
-        object.insert(key.to_owned(), value);
-    }
-    meta.extra = Some(extra);
-    store.profile().upsert_profile_meta_local(account, &meta)?;
-    Ok(())
-}
-
 /// The revision a pick-up's save wrote, if it had changed.
 type Saved = Result<Option<u32>, WorldError>;
 
@@ -1304,20 +1276,7 @@ fn swap(
 }
 
 fn persist_class(store: &mut Store, account: AccountId, class: ClassId) -> Result<(), WorldError> {
-    let meta = store
-        .profile()
-        .load(account)?
-        .meta
-        .map(|tracked| tracked.value)
-        .unwrap_or_default();
-    store.profile().upsert_profile_meta_local(
-        account,
-        &ProfileMeta {
-            active_class_id: Some(class.0),
-            ..meta
-        },
-    )?;
-    Ok(())
+    Ok(store.profile().set_active_class_local(account, class.0)?)
 }
 
 impl Registry {
@@ -2995,9 +2954,8 @@ impl Registry {
         let Some(start) = &self.new_start else {
             return Ok(None);
         };
-        let extra = store.profile().load(account)?.meta;
-        let extra = extra.and_then(|meta| meta.value.extra);
-        Ok(start.expanded(start.bag_slots(extra.as_ref()), count))
+        let grown = store.profile().extra(account, new_start::BAG_SLOTS_KEY)?;
+        Ok(start.expanded(start.bag_slots(grown.as_ref()), count))
     }
 
     /// The active class `account` has stored (`profile_meta.active_class_id`), else the default
@@ -3023,12 +2981,7 @@ impl Registry {
                 .map(|class| (class, false))
                 .ok_or_else(|| WorldError::InvalidContent("the class table is empty".into()))
         };
-        let stored = store
-            .profile()
-            .load(account)?
-            .meta
-            .and_then(|meta| meta.value.active_class_id)
-            .map(ClassId);
+        let stored = store.profile().active_class(account)?.map(ClassId);
         match stored {
             Some(class) if self.content.classes.contains(class) => Ok((class, true)),
             Some(class) => {
@@ -3055,9 +3008,8 @@ impl Registry {
         let start = self.on_new_start(store, account)?;
         let (mut layout, starter) = match self.new_start.clone().filter(|_| start) {
             Some(start) => {
-                let extra = store.profile().load(account)?.meta;
-                let extra = extra.and_then(|meta| meta.value.extra);
-                let bag = start.bag_slots(extra.as_ref());
+                let grown = store.profile().extra(account, new_start::BAG_SLOTS_KEY)?;
+                let bag = start.bag_slots(grown.as_ref());
                 (start.lay_out(layout, bag), start.starter)
             }
             None => (layout, starter.to_vec()),
@@ -3084,13 +3036,7 @@ impl Registry {
                 "stored items do not fit the player's inventory; they stay in the store"
             );
         }
-        let quick_slots = store
-            .profile()
-            .load(account)?
-            .meta
-            .and_then(|meta| meta.value.extra)
-            .and_then(|extra| extra.get(QUICK_SLOTS_KEY).cloned());
-        if let Some(quick_slots) = quick_slots {
+        if let Some(quick_slots) = store.profile().extra(account, QUICK_SLOTS_KEY)? {
             layout.read_quick_slots(&quick_slots);
         }
         Ok(layout)
@@ -6079,7 +6025,7 @@ impl Registry {
             return Err(CornerstoneRejection::NoSlot(settings.slot).into());
         }
         let stored = serde_json::to_value(settings).expect("two plain fields serialize");
-        write_extra(store, owner, cornerstone::SETTINGS_KEY, stored)?;
+        (store.profile()).set_extras(owner, &[(cornerstone::SETTINGS_KEY, &stored)])?;
         let instance = self.located_mut(session)?;
         let mut events = instance.set_cornerstone_damage(owner, settings.damageable);
         let standing = instance.cornerstone_plot(owner);
@@ -6521,8 +6467,8 @@ impl Registry {
             unsaved.slots.clear();
             unsaved.refused = false;
         }
-        if let Some(quick_slots) = unsaved.quick_slots.clone() {
-            write_extra(store, account, QUICK_SLOTS_KEY, quick_slots)?;
+        if let Some(quick_slots) = &unsaved.quick_slots {
+            (store.profile()).set_extras(account, &[(QUICK_SLOTS_KEY, quick_slots)])?;
             unsaved.quick_slots = None;
         }
         self.unsaved_items.remove(&account);
@@ -7032,6 +6978,7 @@ fn zone_of(instance: &Instance, at: [f32; 3]) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    use libretrv_store::ProfileMeta;
     use serde_json::json;
 
     use super::*;

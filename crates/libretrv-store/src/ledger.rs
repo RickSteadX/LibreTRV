@@ -168,12 +168,16 @@ impl Ledger<'_> {
         Ok(Flows { items, wallet })
     }
 
-    /// Drops the item moves older than `days` days; returns how many.
-    pub fn prune(&mut self, days: u32) -> Result<u64> {
+    /// Drops the oldest item moves older than `days` days, `limit` at most; returns how many. Every
+    /// other connection's writes wait meanwhile, so a long list goes in several calls.
+    pub fn prune(&mut self, days: u32, limit: u32) -> Result<u64> {
         let before = ts::now() - time::Duration::days(i64::from(days));
         let pruned = (self.store.conn)
-            .prepare_cached("DELETE FROM item_ledger WHERE at < ?1")?
-            .execute([Ts(before)])?;
+            .prepare_cached(
+                "DELETE FROM item_ledger WHERE id IN
+                 (SELECT id FROM item_ledger WHERE at < ?1 ORDER BY at LIMIT ?2)",
+            )?
+            .execute(params![Ts(before), limit])?;
         Ok(u64::try_from(pruned).unwrap_or(u64::MAX))
     }
 }

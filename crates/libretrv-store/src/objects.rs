@@ -89,23 +89,22 @@ fn check(object: &NewObject) -> Result<()> {
 
 pub(crate) fn get(conn: &Connection, id: ObjectId) -> Result<Option<PlacedObject>> {
     Ok(conn
-        .query_row(
-            &format!("SELECT {OBJECT_COLUMNS} FROM placed_objects WHERE id = ?1"),
-            [id],
-            object_from_row,
-        )
+        .prepare_cached(&format!(
+            "SELECT {OBJECT_COLUMNS} FROM placed_objects WHERE id = ?1"
+        ))?
+        .query_row([id], object_from_row)
         .optional()?)
 }
 
 fn insert(conn: &Connection, world: WorldId, object: &NewObject) -> Result<PlacedObject> {
     check(object)?;
     let [x, y, z] = object.pos;
-    conn.query_row(
-        &format!(
-            "INSERT INTO placed_objects (world_id, path, x, y, z, rotation, owner_id, created_at, item)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             RETURNING {OBJECT_COLUMNS}"
-        ),
+    let mut put = conn.prepare_cached(&format!(
+        "INSERT INTO placed_objects (world_id, path, x, y, z, rotation, owner_id, created_at, item)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         RETURNING {OBJECT_COLUMNS}"
+    ))?;
+    put.query_row(
         params![
             world,
             object.path,
@@ -188,15 +187,14 @@ impl PlacedObjects<'_> {
         let mut removed = Vec::with_capacity(ids.len());
         for &id in ids {
             let object = get(&tx, id)?.ok_or(StoreError::ObjectNotFound(id))?;
-            let held: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM chest_items WHERE object_id = ?1",
-                [id],
-                |row| row.get(0),
-            )?;
+            let held: i64 = tx
+                .prepare_cached("SELECT COUNT(*) FROM chest_items WHERE object_id = ?1")?
+                .query_row([id], |row| row.get(0))?;
             if held > 0 {
                 return Err(StoreError::ObjectHoldsItems(id));
             }
-            tx.execute("DELETE FROM placed_objects WHERE id = ?1", [id])?;
+            tx.prepare_cached("DELETE FROM placed_objects WHERE id = ?1")?
+                .execute([id])?;
             removed.push(object);
         }
         if let Some((actor, record)) = audit {

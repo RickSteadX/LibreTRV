@@ -66,8 +66,7 @@ pub struct CornerstoneSettings {
 impl CornerstoneSettings {
     /// `account`'s settings, the defaults where none are stored or they are unreadable.
     pub fn load(store: &mut Store, account: AccountId) -> Result<Self, StoreError> {
-        let meta = store.profile().load(account)?.meta;
-        let stored = meta.and_then(|meta| meta.value.extra?.get(SETTINGS_KEY).cloned());
+        let stored = store.profile().extra(account, SETTINGS_KEY)?;
         let settings = stored.map_or(Ok(Self::default()), Self::deserialize);
         Ok(settings
             .ok()

@@ -2,6 +2,8 @@
 
 use rusqlite::ToSql;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRef};
+use serde::Deserializer as _;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -42,6 +44,40 @@ pub(crate) fn json_column(
         .get::<_, Option<JsonText>>(index)?
         .map(|json| json.0)
         .filter(|value| !value.is_null()))
+}
+
+/// The value under `key` of the JSON object `text`; `None` when it has none or is no object. The
+/// other values are checked but not built, which is most of the work on a large object.
+pub(crate) fn json_field(text: &str, key: &str) -> serde_json::Result<Option<Value>> {
+    struct Field<'k>(&'k str);
+
+    impl<'de> Visitor<'de> for Field<'_> {
+        type Value = Option<Value>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut found = None;
+            while let Some(key) = map.next_key::<String>()? {
+                if key == self.0 {
+                    found = Some(map.next_value()?);
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(found)
+        }
+    }
+
+    if !text.trim_start().starts_with('{') {
+        return Ok(None);
+    }
+    let mut json = serde_json::Deserializer::from_str(text);
+    let found = json.deserialize_map(Field(key))?;
+    json.end()?;
+    Ok(found)
 }
 
 /// Canonical JSON text: object keys sorted bytewise at every level, no insignificant whitespace.
@@ -134,6 +170,21 @@ mod tests {
             canonical_json(&value),
             r#"{"a":{"c":null,"z":[{"x":1,"y":2}]},"b":1}"#
         );
+    }
+
+    #[test]
+    fn json_field_reads_one_key() {
+        let text = r#"{"a":{"x":[1.5,"}"]},"b":null,"c\u0064":"last"}"#;
+        assert_eq!(
+            json_field(text, "a").unwrap(),
+            Some(json!({"x": [1.5, "}"]}))
+        );
+        assert_eq!(json_field(text, "b").unwrap(), Some(Value::Null));
+        assert_eq!(json_field(text, "cd").unwrap(), Some(json!("last")));
+        assert_eq!(json_field(text, "x").unwrap(), None);
+        assert_eq!(json_field("[1]", "x").unwrap(), None);
+        assert!(json_field(r#"{"a":1,"b":}"#, "a").is_err());
+        assert!(json_field(r#"{"a":1} x"#, "a").is_err());
     }
 
     #[test]

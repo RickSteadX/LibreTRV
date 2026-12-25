@@ -199,6 +199,15 @@ pub struct StoreOptions {
     pub cornerstone_revisions_kept: NonZeroU32,
 }
 
+/// Prepared statements a connection keeps: more than play uses, so that none is prepared anew.
+const STATEMENTS_KEPT: usize = 256;
+
+/// The bytes of WAL file kept for reuse once it starts anew; a longer one is cut to this.
+const WAL_KEPT: i64 = 64 << 20;
+
+/// How often one [`Store::checkpoint`] copies, at most.
+const CHECKPOINT_PASSES: usize = 8;
+
 const DEFAULT_CORNERSTONE_REVISIONS_KEPT: NonZeroU32 = NonZeroU32::new(20).unwrap();
 
 impl Default for StoreOptions {
@@ -218,6 +227,9 @@ pub struct Store {
     /// The highest id among the accounts of sign-ups dropped since the store was opened
     /// ([`auth`]), 0 before the first.
     last_dropped: i64,
+    /// The `data_version` this connection last checkpointed at ([`Store::checkpoint`]): SQLite's
+    /// count of the other connections' commits this one saw.
+    checkpointed: Option<i64>,
 }
 
 impl Store {
@@ -258,17 +270,20 @@ impl Store {
 
     fn init(mut conn: Connection, options: StoreOptions) -> Result<Self> {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "journal_size_limit", WAL_KEPT)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let foreign_keys: bool = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
         if !foreign_keys {
             return Err(StoreError::ForeignKeysUnavailable);
         }
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        conn.set_prepared_statement_cache_capacity(STATEMENTS_KEPT);
         migrate::run(&mut conn)?;
         Ok(Self {
             conn,
             options,
             last_dropped: 0,
+            checkpointed: None,
         })
     }
 
@@ -291,14 +306,42 @@ impl Store {
 
     /// A passive checkpoint: copies what the WAL holds into the database file as far as no
     /// reader needs the older pages, without waiting for any connection. Returns the WAL's frames
-    /// and how many of them are now in the database file.
-    pub fn checkpoint(&self) -> Result<(i64, i64)> {
-        let (log, done) = self
-            .conn
-            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
-                Ok((row.get(1)?, row.get(2)?))
-            })?;
-        Ok((log, done))
+    /// and how many of them are now in the database file; `None`, with nothing done, when no other
+    /// connection wrote since this one's last checkpoint.
+    ///
+    /// The first commit after a whole checkpoint starts the WAL anew and syncs its header to the
+    /// disk before it returns, tens of milliseconds on a busy disk. This connection makes that
+    /// commit itself, one that changes nothing, so that no world's thread waits for it.
+    ///
+    /// A commit made during the copy keeps the WAL from starting anew, and it would grow on until a
+    /// checkpoint met none. So the few frames that came meanwhile are copied too, up to
+    /// [`CHECKPOINT_PASSES`] times.
+    pub fn checkpoint(&mut self) -> Result<Option<(i64, i64)>> {
+        let mut version = data_version(&self.conn)?;
+        if self.checkpointed == Some(version) {
+            return Ok(None);
+        }
+        let mut copied = (0, 0);
+        for _ in 0..CHECKPOINT_PASSES {
+            copied = self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                    Ok((row.get(1)?, row.get(2)?))
+                })?;
+            if copied.0 != copied.1 {
+                break;
+            }
+            let tx = self.conn.transaction()?;
+            let now = data_version(&tx)?;
+            if now == version {
+                tx.pragma_update(None, "user_version", migrate::current_version(&tx)?)?;
+                tx.commit()?;
+                self.checkpointed = Some(version);
+                break;
+            }
+            version = now;
+        }
+        Ok(Some(copied))
     }
 
     /// Schema version of the open database (`PRAGMA user_version`).
@@ -427,6 +470,11 @@ impl Store {
     }
 }
 
+/// SQLite's count of the other connections' commits that `conn` saw.
+fn data_version(conn: &Connection) -> Result<i64> {
+    Ok(conn.pragma_query_value(None, "data_version", |row| row.get(0))?)
+}
+
 /// Creates the database file with owner-only permissions if it does not exist yet; SQLite gives
 /// the `-wal` and `-shm` files the same permissions. An existing file keeps its permissions, with
 /// a warning when group or others can access it (for example a restored backup).
@@ -520,9 +568,15 @@ mod tests {
         for cy in 0..1_200 {
             world.chunk_edits().upsert(id, 0, cy, 0, &blob).unwrap();
         }
-        let checkpointer = Store::open(&path).unwrap();
-        let (log, done) = checkpointer.checkpoint().unwrap();
+        let mut checkpointer = Store::open(&path).unwrap();
+        let (log, done) = checkpointer.checkpoint().unwrap().unwrap();
         assert!(log > 1_000, "{log} frames");
+        assert_eq!(done, log);
+        // Nothing to copy until the world writes again, whose commit the restarted WAL holds.
+        assert_eq!(checkpointer.checkpoint().unwrap(), None);
+        world.chunk_edits().upsert(id, 0, 0, 0, &blob).unwrap();
+        let (log, done) = checkpointer.checkpoint().unwrap().unwrap();
+        assert!((2..100).contains(&log), "{log} frames");
         assert_eq!(done, log);
         assert_eq!(world.chunk_edits().load_all(id).unwrap().len(), 1_200);
     }

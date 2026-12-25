@@ -308,11 +308,8 @@ fn area_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProtectedArea> {
 
 fn get_world(conn: &Connection, id: WorldId) -> Result<Option<World>> {
     Ok(conn
-        .query_row(
-            &format!("SELECT {WORLD_COLUMNS} FROM worlds WHERE id = ?1"),
-            [id],
-            world_from_row,
-        )
+        .prepare_cached(&format!("SELECT {WORLD_COLUMNS} FROM worlds WHERE id = ?1"))?
+        .query_row([id], world_from_row)
         .optional()?)
 }
 

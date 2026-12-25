@@ -1,6 +1,7 @@
 //! The allow-list and how account identities are kept out of displays and the audit log.
 
 use libretrv_store::{AccountId, CollectionEntry, ImportState, StoreError};
+use serde_json::json;
 
 use crate::common::*;
 
@@ -250,4 +251,37 @@ fn local_upserts_mark_and_validate() {
             .collections
             .is_empty()
     );
+}
+
+#[test]
+fn lone_reads_agree_with_the_profile() {
+    let (mut store, account) = store_with_account();
+    assert!(store.profile().is_blank(account).unwrap());
+    assert_eq!(store.profile().active_class(account).unwrap(), None);
+    let extras = [("zq_a", &json!({"x": [1.5]})), ("zq_b", &json!(null))];
+    store.profile().set_extras(account, &extras).unwrap();
+    assert!(store.profile().is_blank(account).unwrap());
+    store.profile().set_active_class_local(account, 4).unwrap();
+    store
+        .profile()
+        .upsert_character_local(account, &character(4, 9))
+        .unwrap();
+
+    let mut profiles = store.profile();
+    let whole = profiles.load(account).unwrap();
+    assert_eq!(profiles.characters(account).unwrap(), [character(4, 9)]);
+    assert_eq!(whole.characters[0].value, character(4, 9));
+    let meta = whole.meta.unwrap();
+    assert!(meta.modified_locally);
+    assert_eq!(meta.value.active_class_id, Some(4));
+    assert_eq!(profiles.active_class(account).unwrap(), Some(4));
+    for (key, value) in extras {
+        assert_eq!(meta.value.extra.as_ref().unwrap()[key], *value);
+        assert_eq!(profiles.extra(account, key).unwrap().as_ref(), Some(value));
+    }
+    assert_eq!(profiles.extra(account, "zq_c").unwrap(), None);
+    assert!(!profiles.is_blank(account).unwrap());
+    let ghost = AccountId(99);
+    assert!(profiles.active_class(ghost).is_err());
+    assert!(profiles.set_active_class_local(ghost, 1).is_err());
 }

@@ -148,11 +148,9 @@ impl Friends<'_> {
 
     /// How many rows of `account`'s list are `relation`.
     pub fn count(&self, account: AccountId, relation: Relation) -> Result<usize> {
-        let count: i64 = self.store.conn.query_row(
-            "SELECT count(*) FROM friends WHERE account_id = ?1 AND state = ?2",
-            params![account, relation.code()],
-            |row| row.get(0),
-        )?;
+        let count: i64 = (self.store.conn)
+            .prepare_cached("SELECT count(*) FROM friends WHERE account_id = ?1 AND state = ?2")?
+            .query_row(params![account, relation.code()], |row| row.get(0))?;
         Ok(usize::try_from(count).unwrap_or_default())
     }
 

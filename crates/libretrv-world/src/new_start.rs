@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use libretrv_store::{AccountId, CLASS_COLLECTION, Store, StoreError};
+use libretrv_store::{AccountId, Store, StoreError};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -22,13 +22,8 @@ pub const BAG_SLOTS_KEY: &str = "bag_slots";
 /// The version of the start `account` was made under, from its marker; `None` for an account
 /// made before the start (or before its first load).
 pub fn start_of(store: &mut Store, account: AccountId) -> Result<Option<String>, StoreError> {
-    let extra = store
-        .profile()
-        .load(account)?
-        .meta
-        .and_then(|m| m.value.extra);
-    let start = extra.as_ref().and_then(|extra| extra.get(START_KEY));
-    Ok(start.and_then(Value::as_str).map(str::to_owned))
+    let start = store.profile().extra(account, START_KEY)?;
+    Ok(start.as_ref().and_then(Value::as_str).map(str::to_owned))
 }
 
 /// Whether `account` was made under the start ([`start_of`]).
@@ -39,12 +34,7 @@ pub fn is_new_start(store: &mut Store, account: AccountId) -> Result<bool, Store
 /// Whether `account` holds nothing a start would change: no stored item, no owned class and no
 /// imported profile row (characters, inventory).
 pub fn is_fresh(store: &mut Store, account: AccountId) -> Result<bool, StoreError> {
-    let profile = store.profile().load(account)?;
-    let classes = (profile.collections.iter()).any(|row| row.value.kind == CLASS_COLLECTION);
-    Ok(profile.items.is_empty()
-        && profile.characters.is_empty()
-        && profile.inventory.is_empty()
-        && !classes)
+    store.profile().is_blank(account)
 }
 
 /// The start: what an account made under it holds at its fresh seed and how big its containers
@@ -253,11 +243,10 @@ impl NewStart {
         layout
     }
 
-    /// The bag size an account's `extra` records ([`BAG_SLOTS_KEY`]), within [`NewStart::bag`]
-    /// and [`NewStart::max`]; [`NewStart::bag`] without one.
+    /// The bag size `stored` is, what an account's `extra` records under [`BAG_SLOTS_KEY`], within
+    /// [`NewStart::bag`] and [`NewStart::max`]; [`NewStart::bag`] without one.
     #[must_use]
-    pub fn bag_slots(&self, extra: Option<&Value>) -> usize {
-        let stored = extra.and_then(|extra| extra.get(BAG_SLOTS_KEY));
+    pub fn bag_slots(&self, stored: Option<&Value>) -> usize {
         let stored = stored
             .and_then(Value::as_u64)
             .and_then(|n| usize::try_from(n).ok());

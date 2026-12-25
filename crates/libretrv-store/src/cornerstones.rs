@@ -275,7 +275,7 @@ impl Cornerstones<'_> {
         let mut stmt = self
             .store
             .conn
-            .prepare("SELECT slot, name FROM cornerstone_slots WHERE account_id = ?1")?;
+            .prepare_cached("SELECT slot, name FROM cornerstone_slots WHERE account_id = ?1")?;
         let names = stmt
             .query_map([account], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;

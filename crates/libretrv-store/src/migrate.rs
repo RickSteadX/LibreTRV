@@ -70,6 +70,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(46, "0046_contest_standings.sql"),
     migration!(47, "0047_delve_world.sql"),
     migration!(48, "0048_geode_cave.sql"),
+    migration!(49, "0049_board_scores_by_account.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.

@@ -171,14 +171,26 @@ fn listing_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Listing> {
 }
 
 /// The open listings a [`Query`] finds, its parameters ?1 to ?5 (shown before, now, viewer,
-/// currency, items as a JSON array), each with the place of its prefab among the items as
-/// `named.rank` (`NULL` with no items).
-const FOUND: &str =
-    "LEFT JOIN (SELECT value AS item, min(key) AS rank FROM json_each(?5) GROUP BY value)
-         AS named ON named.item = prefab
-     WHERE state = 'open' AND listed_at <= ?1 AND ends_at > ?2 AND account_id <> ?3
-       AND (?4 IS NULL OR currency = ?4)
-       AND (?5 = '[]' OR named.rank IS NOT NULL)";
+/// currency, items as a JSON array), and the order they go in. With items, each item's listings are
+/// looked up by the index, in the items' order; with none, every open listing is read in the
+/// index's own order, so that a search stops at its limit.
+fn found_by(items: &[String]) -> (&'static str, &'static str) {
+    if items.is_empty() {
+        let from = "FROM market_listings
+             WHERE state = 'open' AND listed_at <= ?1 AND ends_at > ?2 AND account_id <> ?3
+               AND (?4 IS NULL OR currency = ?4) AND ?5 = '[]'";
+        return (from, "ORDER BY prefab, price * 1.0 / count, listed_at, id");
+    }
+    let from =
+        "FROM (SELECT value AS item, min(key) AS rank FROM json_each(?5) GROUP BY value) AS named
+             CROSS JOIN market_listings ON prefab = named.item
+             WHERE state = 'open' AND listed_at <= ?1 AND ends_at > ?2 AND account_id <> ?3
+               AND (?4 IS NULL OR currency = ?4)";
+    (
+        from,
+        "ORDER BY named.rank, price * 1.0 / count, listed_at, id",
+    )
+}
 
 fn get(conn: &Connection, id: &str) -> Result<Option<Listing>> {
     let sql = format!("SELECT {COLUMNS} FROM market_listings WHERE id = ?1");
@@ -364,11 +376,8 @@ impl Market<'_> {
     pub fn search(&self, query: &Query<'_>) -> Result<Vec<Listing>> {
         let items = Value::from(query.items.to_vec()).to_string();
         let limit = i64::try_from(query.limit).unwrap_or(i64::MAX);
-        let sql = format!(
-            "SELECT {COLUMNS} FROM market_listings {FOUND}
-             ORDER BY named.rank, prefab, price * 1.0 / count, listed_at, id
-             LIMIT ?6"
-        );
+        let (from, order) = found_by(query.items);
+        let sql = format!("SELECT {COLUMNS} {from} {order} LIMIT ?6");
         let rows = self
             .store
             .conn
@@ -392,10 +401,10 @@ impl Market<'_> {
     /// lowest, mean and highest price per item; `None` when it finds none.
     pub fn prices(&self, query: &Query<'_>) -> Result<Option<(u32, [f64; 3])>> {
         let items = Value::from(query.items.to_vec()).to_string();
+        let (from, _) = found_by(query.items);
         let sql = format!(
             "SELECT count(*), min(price * 1.0 / count), avg(price * 1.0 / count),
-                    max(price * 1.0 / count)
-             FROM market_listings {FOUND}"
+                    max(price * 1.0 / count) {from}"
         );
         let (found, low, mean, high) = self.store.conn.prepare_cached(&sql)?.query_row(
             params![

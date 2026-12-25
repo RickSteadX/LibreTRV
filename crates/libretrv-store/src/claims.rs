@@ -74,7 +74,7 @@ pub(crate) fn set(
         "UPDATE claims SET state = ?3, given_at = ?4
          WHERE account_id = ?1 AND id = ?2 AND state = {UNCLAIMED}"
     );
-    let changed = conn.execute(&sql, params![account, id, state, at])?;
+    let changed = (conn.prepare_cached(&sql)?).execute(params![account, id, state, at])?;
     if changed == 1 {
         Ok(())
     } else {
@@ -97,14 +97,15 @@ pub(crate) fn insert(conn: &Connection, account: AccountId, claim: &ClaimRow) ->
         account, id, template, adhoc, state, seen, shown, given, expires
     ];
     let seq: i64 = conn
-        .query_row(&insert, row, |row| row.get(0))
+        .prepare_cached(&insert)?
+        .query_row(row, |row| row.get(0))
         .map_err(|err| map_account_fk(err, account))?;
     let prune = format!(
         "DELETE FROM claims WHERE account_id = ?1 AND state <> {UNCLAIMED} AND seq NOT IN
          (SELECT seq FROM claims WHERE account_id = ?1 AND state <> {UNCLAIMED}
           ORDER BY seq DESC LIMIT {CLAIMS_KEPT})"
     );
-    conn.execute(&prune, [account])?;
+    conn.prepare_cached(&prune)?.execute([account])?;
     Ok(seq)
 }
 

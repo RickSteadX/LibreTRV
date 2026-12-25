@@ -713,10 +713,9 @@ impl WorldHost {
     /// under `adventures_unread_<ms>`, logged, and what still reads of it taken, marked
     /// repaired. `None` when the store can't be read.
     fn read_quests(&mut self, store: &mut Store, account: AccountId) -> Option<(Adventurer, bool)> {
-        let profile = store.profile().load(account);
-        let profile = profile.inspect_err(|error| warn!(%error, %account, "adventures not read"));
-        let extra = profile.ok()?.meta.and_then(|row| row.value.extra);
-        let Some(value) = extra.as_ref().and_then(|extra| extra.get(ADVENTURES_KEY)) else {
+        let stored = store.profile().extra(account, ADVENTURES_KEY);
+        let stored = stored.inspect_err(|error| warn!(%error, %account, "adventures not read"));
+        let Some(value) = &stored.ok()? else {
             return Some((Adventurer::default(), false));
         };
         match Adventurer::deserialize(value) {

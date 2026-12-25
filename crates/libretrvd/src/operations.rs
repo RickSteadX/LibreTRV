@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use libretrv_admin::http::{self, Method, Response};
 use libretrv_admin::results::{Metrics, StoreMetrics};
+use libretrv_store::Store;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -18,6 +19,12 @@ use crate::server::Shared;
 
 /// How often the item ledger drops its rows older than `store.item_log_days`.
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
+/// The rows one write of a prune drops, and the pause before its next. The worlds' own writes wait
+/// for each, and each puts about a page a row into the WAL, as rows of one time lie all over the
+/// index by account. At this pace that is some 60 MiB between two checkpoints
+/// (`crate::world_threads`), however long the list.
+const PRUNE_ROWS: u32 = 500;
+const PRUNE_PAUSE: Duration = Duration::from_secs(1);
 
 /// Scrapes answered at once.
 const SCRAPES: usize = 8;
@@ -271,14 +278,32 @@ pub(crate) fn serve(shared: &Arc<Shared>) {
                 () = tokio::time::sleep(PRUNE_EVERY) => {}
             }
             let days = shared.reload.item_log_days.load(Ordering::Relaxed);
-            match shared
-                .store
-                .call(move |store| store.ledger().prune(days))
-                .await
-            {
-                Ok(Ok(0)) | Err(_) => {}
-                Ok(Ok(rows)) => info!(rows, days, "the item ledger's old rows were dropped"),
-                Ok(Err(error)) => warn!(%error, "the item ledger could not be pruned"),
+            let mut dropped = 0;
+            loop {
+                let prune = move |store: &mut Store| store.ledger().prune(days, PRUNE_ROWS);
+                match shared.store.call(prune).await {
+                    Ok(Ok(rows)) => {
+                        dropped += rows;
+                        if rows < u64::from(PRUNE_ROWS) {
+                            break;
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        warn!(%error, "the item ledger could not be pruned");
+                        break;
+                    }
+                    Err(_) => break,
+                }
+                tokio::select! {
+                    () = shared.shutdown.cancelled() => break,
+                    () = tokio::time::sleep(PRUNE_PAUSE) => {}
+                }
+            }
+            if dropped > 0 {
+                info!(
+                    rows = dropped,
+                    days, "the item ledger's old rows were dropped"
+                );
             }
         }
     });

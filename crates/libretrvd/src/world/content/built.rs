@@ -1475,8 +1475,23 @@ impl PlayerBuilder {
             EQUIPMENT_APPEARANCE => self.looks.style_named(key).map(look::Style::name),
             SKIN => self.costumes.skin_names().find(named),
             SECONDARY_SKIN => self.costumes.secondary_names().find(named),
-            _ => self.collectables_of(kind).into_iter().find(named),
+            _ => (self.spelled(kind, key))
+                .or_else(|| self.collectables_of(kind).into_iter().find(named)),
         }
+    }
+
+    /// The key of kind `kind` spelled just as `key`, as an account's rows hold them: found at once
+    /// in the sorted lists, where a join looks up every row its account has.
+    fn spelled(&self, kind: i64, key: &str) -> Option<&str> {
+        let bar = COLLECTION_KINDS.iter().position(|of| of.kind == kind);
+        if let Some(items) = bar.and_then(|index| self.collections.get(index)) {
+            let at = items.binary_search_by(|item| item.path.as_str().cmp(key));
+            return at.ok().map(|at| items[at].path.as_str());
+        }
+        let owned = OWNED_KINDS.iter().position(|(of, ..)| *of == kind);
+        let keys = owned.and_then(|index| self.owned_only.get(index))?;
+        let at = keys.binary_search_by(|held| held.as_str().cmp(key));
+        at.ok().map(|at| keys[at].as_str())
     }
 
     /// The `KCollectionType` of the collectable keyed `key`, when a built player may own it. One

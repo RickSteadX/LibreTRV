@@ -131,11 +131,10 @@ fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
 /// Loads an account, or `None` if the id is unknown.
 pub(crate) fn get(conn: &Connection, id: AccountId) -> Result<Option<Account>> {
     Ok(conn
-        .query_row(
-            &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1"),
-            [id],
-            account_from_row,
-        )
+        .prepare_cached(&format!(
+            "SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1"
+        ))?
+        .query_row([id], account_from_row)
         .optional()?)
 }
 
@@ -146,11 +145,9 @@ pub(crate) fn load(conn: &Connection, id: AccountId) -> Result<Account> {
 
 /// Fails with [`StoreError::AccountNotFound`] unless the account exists.
 pub(crate) fn ensure_exists(conn: &Connection, id: AccountId) -> Result<()> {
-    let exists: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
-        [id],
-        |row| row.get(0),
-    )?;
+    let exists: bool = conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)")?
+        .query_row([id], |row| row.get(0))?;
     if exists {
         Ok(())
     } else {

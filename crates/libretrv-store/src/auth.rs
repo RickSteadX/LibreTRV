@@ -1277,12 +1277,11 @@ impl Auth<'_> {
         let inviter = self
             .store
             .conn
-            .query_row(
+            .prepare_cached(
                 "UPDATE referrals SET counted_at = ?2
                  WHERE account_id = ?1 AND counted_at IS NULL RETURNING inviter_id",
-                params![account, Ts(now)],
-                |row| row.get(0),
-            )
+            )?
+            .query_row(params![account, Ts(now)], |row| row.get(0))
             .optional()?;
         if let Some(inviter) = inviter {
             info!(%account, %inviter, "a referral counts");
@@ -1292,11 +1291,11 @@ impl Auth<'_> {
 
     /// How many of `inviter`'s referrals count ([`Auth::count_referral`]).
     pub fn referrals_counted(&self, inviter: AccountId) -> Result<u32> {
-        Ok(self.store.conn.query_row(
-            "SELECT count(*) FROM referrals WHERE inviter_id = ?1 AND counted_at IS NOT NULL",
-            [inviter],
-            |row| row.get(0),
-        )?)
+        Ok((self.store.conn)
+            .prepare_cached(
+                "SELECT count(*) FROM referrals WHERE inviter_id = ?1 AND counted_at IS NOT NULL",
+            )?
+            .query_row([inviter], |row| row.get(0))?)
     }
 
     /// The sign-up settings an admin switched.

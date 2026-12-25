@@ -33,9 +33,11 @@ pub(crate) fn new_start(store: &mut Store, account: AccountId) -> bool {
 /// a new-start account ([`new_start`]); an account older than the thread never is.
 pub(crate) fn tutorial_pending(store: &mut Store, account: AccountId) -> bool {
     let data = ThreadData::builtin();
-    let profile = store.profile().load(account);
-    let extra = profile.ok().and_then(|profile| profile.meta?.value.extra);
-    let record = extra.as_ref().and_then(|extra| extra.get(ADVENTURES_KEY));
+    let record = store
+        .profile()
+        .extra(account, ADVENTURES_KEY)
+        .ok()
+        .flatten();
     let record = record.and_then(|value| Adventurer::deserialize(value).ok());
     match record.filter(|record| record.has_thread(&data.tracked)) {
         Some(record) => !record.reached(&data.tutorial_done),
