@@ -602,3 +602,58 @@ fn gateway_group_and_refund_rules() {
     tick(&mut f, now(), 400);
     assert!(keys(&drain(&mut to_alice)).is_empty());
 }
+
+/// A gateway's item comes back when it goes before its rush went out: with its lot as its owner
+/// leaves or picks the lot up, or broken by hand. Once the desk has the rush, it does not.
+#[test]
+fn unlaunched_gateway_gives_its_item_back() {
+    let (mut f, desk, mut asked) = gateways();
+    let alice = f.account("Alice");
+    let _to = owner(&mut f, alice, RATED);
+    let held = |f: &Fixture| {
+        let bag = f.host.registry().inventory(SessionId(1)).unwrap();
+        bag.count_of(PRIVATE)
+    };
+    place(&mut f, PRIVATE, CELL).unwrap();
+    assert_eq!(held(&f), 2);
+    f.host.leave(&mut f.store, SessionId(1));
+    let _to = f.join(1, alice, 41);
+    assert_eq!(held(&f), 3);
+
+    f.step(1, [40.0, 0.0, 0.0]);
+    claim(&mut f);
+    place(&mut f, PRIVATE, CELL).unwrap();
+    f.host
+        .remove_cornerstone(&mut f.store, SessionId(1))
+        .unwrap();
+    assert_eq!(held(&f), 3);
+
+    // Broken `ms` after the rush, which goes to the desk at 244 ms.
+    claim(&mut f);
+    let mut broken_after = |ms| {
+        let gateway = place(&mut f, PRIVATE, CELL).unwrap();
+        let id = Param::Int64(gateway.0 as i64);
+        let at = Instant::now();
+        gateway_event(
+            &mut f,
+            1,
+            net_event::ON_READY,
+            &[id.clone(), Param::Int(63)],
+            at,
+        );
+        tick(&mut f, at, 130);
+        let at = Instant::now();
+        gateway_event(&mut f, 1, net_event::ON_RUSH, &[id], at);
+        tick(&mut f, at, ms);
+        let destroy = BuildRequest::Destroy { pos: CELL };
+        f.host.build(&mut f.store, SessionId(1), destroy, at);
+        tick(&mut f, at, 400);
+        assert!(f.host.gateway_fields(gateway).is_none());
+        assert_eq!(desk.link().queue_of(alice), None);
+        let record = DelveRecord::load(&mut f.store, alice).unwrap();
+        let rushed = matches!(asked.try_recv(), Ok(Ask::Rush(_)));
+        (rushed, record.throttle.level > 0.5, held(&f))
+    };
+    assert_eq!(broken_after(140), (false, false, 3));
+    assert_eq!(broken_after(250), (true, true, 2));
+}

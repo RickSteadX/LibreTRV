@@ -483,7 +483,9 @@ impl Registry {
         let def = content.items.get(&listing.prefab);
         let tagged = def.is_some_and(|def| def.tags.iter().any(|tag| tag == AUTO_CONSUME));
         let used = (credit.is_none() && tagged).then(|| def.map(|def| def.spawns.clone()));
-        let used = used.flatten();
+        // One its buyer cannot use now goes into the bag with the rest.
+        let used = (used.flatten())
+            .filter(|spawns: &Vec<String>| self.refusals(session, spawns, now).is_empty());
         let ids = self.entity_ids().clone();
         let mut stack = listed_stack(&listing, &ids).ok_or(MarketRefusal::Unavailable)?;
         stack.count -= u32::from(used.is_some());

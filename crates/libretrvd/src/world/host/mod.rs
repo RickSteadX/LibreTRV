@@ -4107,6 +4107,9 @@ impl WorldHost {
                         "saving on leave failed; the next flush retries"
                     );
                 }
+                if !departure.unplaced.is_empty() {
+                    self.claim_unplaced(store, member.account, &departure.unplaced);
+                }
                 let events = departure
                     .events
                     .into_iter()
@@ -7077,8 +7080,9 @@ impl WorldHost {
     /// engine's events, so that a slot swap it held gives its picker back
     /// ([`Registry::click_off`]).
     pub(crate) fn click_off(&mut self, store: &mut Store, session: SessionId, effect: i64) {
-        let events = self.registry.click_off(session, effect);
-        self.route_engine(store, events, Instant::now());
+        let now = Instant::now();
+        let events = self.registry.click_off(session, effect, now);
+        self.route_engine(store, events, now);
     }
 
     // block edits (crate::world::build)

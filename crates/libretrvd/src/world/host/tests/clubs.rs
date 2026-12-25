@@ -2197,6 +2197,9 @@ fn member_donates_clubits() {
     assert_eq!(vault(&f), (300, Some(300)));
     let held = f.host.registry().inventory(SessionId(MEMBER)).unwrap();
     assert_eq!(held.count_of(CLUBIT), 200);
+    let stored = f.store.items().load(member).unwrap();
+    let clubits = stored.iter().filter(|row| row.prefab == CLUBIT);
+    assert_eq!(clubits.map(|row| row.count).sum::<u32>(), 200);
     assert_eq!(logs_posted(&mut posted), [(club, 36, member.0, 300)]);
 
     // The Union's first tier holds 3,000: a gift past it is refused and takes nothing.

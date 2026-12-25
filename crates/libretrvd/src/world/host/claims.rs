@@ -649,6 +649,28 @@ impl WorldHost {
         Ok(listed)
     }
 
+    /// Keeps `stacks`, which had no room in the bag of `account`'s player as it left, as a claim.
+    pub(super) fn claim_unplaced(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        stacks: &[libretrv_world::ItemStack],
+    ) {
+        let adhoc = AdHoc {
+            items: (stacks.iter())
+                .map(|stack| (stack.prefab.clone(), stack.count))
+                .collect(),
+            text: "$AdHocClaim_Enjoy".into(),
+        };
+        let row = ClaimRow {
+            adhoc: serde_json::to_value(adhoc).ok(),
+            ..new_row(self.registry.wall_ms(Instant::now()))
+        };
+        if let Err(error) = store.claims().add(account, &row) {
+            warn!(%account, %error, "items a leaver had no room for could not be kept");
+        }
+    }
+
     /// The claim of an admin's gift of `adhoc` to every account (`claims.grant_all`), expiring at
     /// `expires` (Unix ms), its id and seq left for each account's own.
     pub(crate) fn gift_row(&self, adhoc: &AdHoc, expires: i64) -> Result<ClaimRow, GiftRefusal> {

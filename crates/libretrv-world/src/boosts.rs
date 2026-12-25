@@ -290,6 +290,28 @@ impl Registry {
         Ok(events)
     }
 
+    /// The failure texts of each effect among `spawns`, what an item's use spawns, that CanApply
+    /// refuses `session`'s player at `now`. Empty when all would go on, or out of a world.
+    pub(crate) fn refusals(
+        &self,
+        session: SessionId,
+        spawns: &[String],
+        now: Instant,
+    ) -> Vec<Vec<String>> {
+        let Ok((_, instance)) = self.located(session) else {
+            return Vec::new();
+        };
+        let Some(entity) = instance.player_state(session).map(|player| player.entity) else {
+            return Vec::new();
+        };
+        let prefabs = &instance.content().prefabs;
+        (spawns.iter())
+            .filter(|path| prefabs.get(path).is_some_and(|p| p.effect.is_some()))
+            .filter_map(|path| use_refusal(instance, entity, path, now))
+            .map(|(_, texts)| texts)
+            .collect()
+    }
+
     /// The `OnBlocked` answer to `session`'s player's use at `now` of the 0x31C item `used` in the
     /// container of registry index `container`. Its use spawns `spawns`, and the answer comes when
     /// CanApply refuses any of them. It is `None` when all would go on, or out of a world.
@@ -302,12 +324,7 @@ impl Registry {
     ) -> Option<Outgoing> {
         let (_, instance) = self.located(session).ok()?;
         let entity = instance.player_state(session)?.entity;
-        let content = instance.content();
-        let refusals: Vec<Vec<String>> = (spawns.iter())
-            .filter(|path| content.prefabs.get(path).and_then(metric_of).is_none())
-            .filter_map(|path| use_refusal(instance, entity, path, now))
-            .map(|(_, texts)| texts)
-            .collect();
+        let refusals = self.refusals(session, spawns, now);
         if refusals.is_empty() {
             return None;
         }
@@ -362,7 +379,7 @@ impl Registry {
         }
         let effect_events = self.use_effects(session, &spawns, now);
         let instance = (self.located_mut(session)).map_err(|_| InventoryError::NotInWorld)?;
-        instance.keep_offline(session);
+        instance.keep_offline(session, now);
         let others = instance.sessions().filter(|&to| to != session).collect();
         let player = instance
             .player_mut(session)
@@ -394,7 +411,8 @@ impl Registry {
     }
 
     /// `session`'s player drinks at `now` its mysticism potion `item`: one taken, a
-    /// quick slot naming its emptied slot cleared, each effect its use spawns put on.
+    /// quick slot naming its emptied slot cleared, each effect its use spawns put on. Refused as
+    /// [`Registry::use_effect_item`] is.
     pub fn use_potion(
         &mut self,
         session: SessionId,
@@ -410,9 +428,13 @@ impl Registry {
         let mut tried = player.inventory.clone();
         let update = tried.take(bag, at, 1)?;
         let (entity, account) = (player.entity, player.account);
+        if let Some(blocked) = self.blocked_use(session, (bag.index(), used), &spawns, now) {
+            debug!(prefab = %path, "a potion's use refused");
+            return Ok(vec![blocked]);
+        }
         let effect_events = self.use_effects(session, &spawns, now);
         let instance = (self.located_mut(session)).map_err(|_| InventoryError::NotInWorld)?;
-        instance.keep_offline(session);
+        instance.keep_offline(session, now);
         let others = instance.sessions().filter(|&to| to != session).collect();
         let player = instance
             .player_mut(session)
@@ -603,9 +625,12 @@ impl Registry {
 
 impl Instance {
     /// Keeps as boosts the effects running offline ([`runs_offline`]) that `session`'s player
-    /// holds, each to its end, and forgets those it no longer holds.
-    pub(crate) fn keep_offline(&mut self, session: SessionId) {
-        let Some(holder) = self.player_state(session).map(|player| player.entity) else {
+    /// holds, each to its end, and ends at `now` those it no longer holds: kept as ended, they
+    /// overwrite what the store holds ([`Registry::boosts`]).
+    pub(crate) fn keep_offline(&mut self, session: SessionId, now: Instant) {
+        // The dead hold none, and get theirs back at the respawn.
+        let player = (self.player_state(session)).filter(|player| player.death.is_none());
+        let Some(holder) = player.map(|player| player.entity) else {
             return;
         };
         let held: BTreeMap<String, Instant> = (self.sim.effects.on(holder))
@@ -613,7 +638,11 @@ impl Instance {
             .filter_map(|effect| Some((effect.prefab.clone(), effect.end?)))
             .collect();
         if let Some(player) = self.player_mut(session) {
-            (player.boosts).retain(|path, _| !runs_offline(path) || held.contains_key(path));
+            for (path, end) in &mut player.boosts {
+                if runs_offline(path) {
+                    *end = (*end).min(now);
+                }
+            }
             player.boosts.extend(held);
         }
     }

@@ -265,6 +265,75 @@ pub(crate) fn seller_json(conn: &Connection, account: AccountId) -> Result<Value
     Ok(Value::Array(rows.collect()))
 }
 
+/// Puts back `listings`, those of a snapshot of `account` ([`seller_json`]), in place of the ones
+/// it has. One open in the snapshot and bought since comes back sold, as its buyer has the stack.
+pub(crate) fn restore(conn: &Connection, account: AccountId, listings: &[Value]) -> Result<()> {
+    conn.execute(
+        "DELETE FROM market_listings WHERE account_id = ?1",
+        [account],
+    )?;
+    for listing in listings {
+        let id = listing["id"].as_str();
+        let state = listing["state"].as_str();
+        let sold = match state {
+            Some("open") => sale(conn, account, id)?,
+            _ => None,
+        };
+        let (state, buyer, sold_at, owed) = match sold {
+            Some((buyer, at, owed)) => (Some("sold"), Some(buyer), Some(at), Some(owed)),
+            None => (
+                state,
+                listing["buyer"].as_i64(),
+                listing["sold_at"].as_i64(),
+                listing["owed"].as_i64(),
+            ),
+        };
+        conn.execute(
+            &format!("INSERT INTO market_listings ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"),
+            params![
+                id,
+                account,
+                listing["slot"].as_i64(),
+                listing["prefab"].as_str(),
+                listing["count"].as_i64(),
+                json_param(listing.get("data").filter(|data| !data.is_null())),
+                listing["currency"].as_str(),
+                listing["price"].as_i64(),
+                listing["fee"].as_i64(),
+                listing["listed_at"].as_i64(),
+                listing["ends_at"].as_i64(),
+                state,
+                buyer,
+                sold_at,
+                owed,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// The sale of `account`'s listing `id`, if it was bought: the buyer, when (Unix milliseconds) and
+/// what it owes, which its claim logged or else a later snapshot holds.
+fn sale(
+    conn: &Connection,
+    account: AccountId,
+    id: Option<&str>,
+) -> Result<Option<(i64, i64, i64)>> {
+    let sql = "SELECT account_id, at, coalesce(
+            (SELECT flux FROM market_log WHERE listing = ?1 AND event = 'claimed' LIMIT 1),
+            (SELECT l.value ->> 'owed'
+             FROM profile_snapshots s, json_each(s.snapshot_json, '$.market_listings') l
+             WHERE s.account_id = ?2 AND l.value ->> 'id' = ?1 AND l.value ->> 'state' = 'sold'
+             LIMIT 1),
+            0)
+        FROM market_log WHERE listing = ?1 AND event = 'sold' LIMIT 1";
+    let row = |row: &rusqlite::Row<'_>| {
+        let Ts(at) = row.get(1)?;
+        Ok((row.get(0)?, at.unix_timestamp() * 1000, row.get(2)?))
+    };
+    Ok(conn.query_row(sql, params![id, account], row).optional()?)
+}
+
 fn of_seller(conn: &Connection, account: AccountId) -> Result<Vec<Listing>> {
     let sql = format!("SELECT {COLUMNS} FROM market_listings WHERE account_id = ?1 ORDER BY slot");
     let rows = conn

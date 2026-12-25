@@ -486,6 +486,10 @@ impl Sim {
         let Some(player) = session.and_then(|session| self.players.get_mut(&session)) else {
             return Vec::new();
         };
+        // One dead by its hit's hearing lies where it fell.
+        if player.death.is_some() {
+            return Vec::new();
+        }
         let spawn = Position::new(at[0], at[1], at[2]);
         (player.position, player.velocity) = (spawn, [0.0; 3]);
         self.to_all(&WorldEvent::PlayerTaken {

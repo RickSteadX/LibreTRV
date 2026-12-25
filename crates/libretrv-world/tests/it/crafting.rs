@@ -1615,6 +1615,13 @@ fn mysticism_potion_applies_effect() {
         .any(|out| matches!(&out.event, WorldEvent::EffectAdded { prefab, .. } if prefab == BREW));
     assert!(brewed, "{events:?}");
     assert_eq!(t.registry.inventory(at).unwrap().count_of(POTION), 2);
+    // Dead by the time the use is carried out, she keeps the potion.
+    let later = start + Duration::from_secs(1);
+    t.registry.kill_player(at, later).unwrap();
+    let events = t.registry.use_potion(at, item, later).unwrap();
+    let blocked = |out: &Outgoing| matches!(out.event, WorldEvent::ConsumableBlocked { .. });
+    assert!(events.iter().any(blocked), "{events:?}");
+    assert_eq!(t.registry.inventory(at).unwrap().count_of(POTION), 2);
 }
 
 /// A tier-3 bait used from the bag puts on the variant of its 0x5C list whose 0x1DE its player

@@ -704,6 +704,14 @@ impl PlacedCornerstone {
         }
     }
 
+    /// The cells and items of its live fixtures that still have one ([`PlacedCornerstone::set_live`]):
+    /// nothing else keeps them when the lot goes.
+    pub(crate) fn unspent(&self) -> Vec<(BlockPos, String)> {
+        let live = (self.live.iter()).filter_map(|id| self.fixtures.get(id));
+        live.filter_map(|fixture| Some((self.lot.world_of(fixture.cell)?, fixture.item.clone()?)))
+            .collect()
+    }
+
     /// Its fixtures as placed objects in the world, each with the entity id its id names.
     pub(crate) fn fixture_views(&self) -> impl Iterator<Item = ObjectView> + '_ {
         self.fixtures.iter().filter_map(|(&id, fixture)| {

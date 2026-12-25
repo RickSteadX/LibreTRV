@@ -352,3 +352,62 @@ fn a_profile_reset_takes_the_listings() {
     assert_eq!(listings[0]["id"], json!(up.id));
     assert_eq!(listings[0]["slot"], json!(3));
 }
+
+/// A restore puts a snapshot's listings, titles and name colours back in place of the ones the
+/// account has. A stack listed after the snapshot is not both listed and in the bag, and a listing
+/// bought since comes back sold, claimed or not.
+#[test]
+fn a_restore_puts_listings_and_titles_back() {
+    let (_dir, _path, mut store, accounts) = file_store(2);
+    let [alice, bob] = [accounts[0], accounts[1]];
+    let ore = row(0, "item/zq_ore", 50);
+    store
+        .items()
+        .write(alice, std::slice::from_ref(&ore), &[])
+        .unwrap();
+    store.titles().grant(alice, "zq_title", 5).unwrap();
+    store.titles().grant_colour(alice, 3, 9_000).unwrap();
+    let titles = store.titles().list(alice).unwrap();
+    let in_bag = store.profile().reset(admin(), alice).unwrap().snapshot;
+    let restore = |store: &mut Store, snapshot| {
+        store.profile().restore(admin(), alice, snapshot).unwrap();
+        store.market().of_seller(alice).unwrap()
+    };
+    assert!(restore(&mut store, in_bag).is_empty());
+    assert_eq!(store.titles().list(alice).unwrap(), titles);
+    assert_eq!(store.titles().colours(alice).unwrap(), [(3, 9_000)]);
+
+    let up = listing("a1", alice, 0, &ore.prefab, 50);
+    let players = [rows(alice, &[], &[(BAG, 0)])];
+    let held = Held {
+        players: &players,
+        chests: &[],
+    };
+    store.market().list(&held, &up).unwrap();
+    let listed = store.profile().reset(admin(), alice).unwrap().snapshot;
+    assert!(restore(&mut store, in_bag).is_empty());
+    assert_eq!(store.items().load(alice).unwrap(), [ore]);
+    assert_eq!(restore(&mut store, listed), std::slice::from_ref(&up));
+    assert!(store.items().load(alice).unwrap().is_empty());
+
+    let expect = Expect {
+        buyer: bob,
+        prefab: &up.prefab,
+        count: 50,
+        price: 1_000,
+        currency: FLUX,
+    };
+    let sold = (store.market())
+        .buy(&Held::default(), &up.id, &expect, 100, 2_000_000, None)
+        .unwrap();
+    let owed = |listings: &[Listing]| {
+        let of = |listing: &Listing| (listing.state, listing.buyer, listing.owed);
+        listings.iter().map(of).collect::<Vec<_>>()
+    };
+    let wanted = [(ListingState::Sold, Some(bob), sold.owed)];
+    assert_eq!(owed(&restore(&mut store, listed)), wanted);
+    (store.market())
+        .claim(&Held::default(), alice, &up.id, sold.owed)
+        .unwrap();
+    assert_eq!(owed(&restore(&mut store, listed)), wanted);
+}

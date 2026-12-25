@@ -14,6 +14,7 @@ use crate::error::{Result, StoreError};
 use crate::ids::AccountId;
 use crate::items::{self, ItemRow};
 use crate::ledger::ItemSource;
+use crate::market;
 use crate::profile::{
     self, CANONICAL_FORMAT, Character, CollectionEntry, InventoryItem, ProfileMeta, Profiles,
 };
@@ -205,6 +206,13 @@ impl Store {
     }
 }
 
+/// A title of a snapshot, as [`crate::titles::canonical`] wrote it: its id, whether it is a
+/// favourite and seen, where it is worn and when it was given.
+type TitleFields = (String, i64, i64, i64, i64);
+
+/// The formats of a snapshot that a restore reads.
+const RESTORABLE: std::ops::RangeInclusive<u32> = 7..=CANONICAL_FORMAT;
+
 /// A snapshot's rows, as [`profile::canonical_json`] wrote them.
 #[derive(serde::Deserialize)]
 struct Snapshot {
@@ -219,6 +227,10 @@ struct Snapshot {
     claims: Vec<ClaimRow>,
     metrics: Vec<(i64, i64)>,
     board_scores: Vec<(i64, i64, f64, i64)>,
+    market_listings: Vec<Value>,
+    /// None in a snapshot of format 7, which leaves the account's own.
+    titles: Option<Vec<TitleFields>>,
+    name_colours: Option<Vec<(i64, i64)>>,
 }
 
 /// A row of the snapshot and its `modified_locally`.
@@ -233,7 +245,8 @@ impl Profiles<'_> {
     /// Puts `account`'s snapshot `id` back in one transaction with `actor`'s audit row, after a
     /// snapshot of the profile it replaces. That covers its characters, inventory, collections,
     /// metadata and held items (netted in the item ledger). It also covers balances (moved in
-    /// the wallet ledger), entitlements, claims, counters and scores.
+    /// the wallet ledger), entitlements, claims, counters, scores, market listings, titles and
+    /// name colours.
     pub fn restore(&mut self, actor: Actor, account: AccountId, id: i64) -> Result<RestoreReport> {
         let tx = self.store.conn.transaction()?;
         accounts::ensure_exists(&tx, account)?;
@@ -249,10 +262,12 @@ impl Profiles<'_> {
         })?;
         let snapshot: Snapshot = serde_json::from_str(&text)
             .map_err(|err| StoreError::Corrupt(format!("snapshot {id} does not read: {err}")))?;
-        if snapshot.format != CANONICAL_FORMAT {
+        if !RESTORABLE.contains(&snapshot.format) {
             return Err(StoreError::InvalidInput(format!(
-                "snapshot {id} is of format {}; a restore takes format {CANONICAL_FORMAT}",
-                snapshot.format
+                "snapshot {id} is of format {}; a restore takes format {} to {}",
+                snapshot.format,
+                RESTORABLE.start(),
+                RESTORABLE.end()
             )));
         }
         let before = profile::canonical_json(&tx, account)?;
@@ -363,6 +378,26 @@ fn put_back(tx: &Connection, account: AccountId, snapshot: &Snapshot) -> Result<
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![board, ends, account, score, at],
         )?;
+    }
+    market::restore(tx, account, &snapshot.market_listings)?;
+    if let Some(titles) = &snapshot.titles {
+        tx.execute("DELETE FROM titles WHERE account_id = ?1", [account])?;
+        for (title, favorite, seen, worn, at) in titles {
+            tx.execute(
+                "INSERT INTO titles (account_id, title, favorite, seen, worn, granted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![account, title, favorite, seen, worn, at],
+            )?;
+        }
+    }
+    if let Some(colours) = &snapshot.name_colours {
+        tx.execute("DELETE FROM name_colours WHERE account_id = ?1", [account])?;
+        for (colour, expires_at) in colours {
+            tx.execute(
+                "INSERT INTO name_colours (account_id, colour, expires_at) VALUES (?1, ?2, ?3)",
+                params![account, colour, expires_at],
+            )?;
+        }
     }
     Ok(())
 }

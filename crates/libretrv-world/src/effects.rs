@@ -2294,7 +2294,12 @@ impl Instance {
 
     /// Handles `session`'s player asking to end its effect `id` (`UserRequestRemoveEffect`,
     /// `FUN_1406bd780`).
-    pub(crate) fn click_off(&mut self, session: SessionId, id: EntityId) -> Vec<Outgoing> {
+    pub(crate) fn click_off(
+        &mut self,
+        session: SessionId,
+        id: EntityId,
+        now: Instant,
+    ) -> Vec<Outgoing> {
         let holder = self.player_state(session).map(|player| player.entity);
         let held = self
             .sim
@@ -2302,9 +2307,16 @@ impl Instance {
             .get(id)
             .filter(|effect| Some(effect.holder) == holder);
         let prefabs = &self.sim.content.prefabs;
-        if !held.is_some_and(|effect| prefabs.get(&effect.prefab).is_some_and(Prefab::removable)) {
+        let removable =
+            |effect: &&Effect| prefabs.get(&effect.prefab).is_some_and(Prefab::removable);
+        let Some(path) = held.filter(removable).map(|effect| effect.prefab.clone()) else {
             debug!(session = %session, effect = %id, "a click-off of no removable effect ignored");
             return Vec::new();
+        };
+        // A boost's ends for good, not put back at a respawn or a join.
+        let player = self.player_mut(session);
+        if let Some(end) = player.and_then(|player| player.boosts.get_mut(&path)) {
+            *end = now;
         }
         self.sim.end_effects(vec![id], true)
     }

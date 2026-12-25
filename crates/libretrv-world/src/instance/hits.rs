@@ -1064,10 +1064,15 @@ impl Sim {
             Some(left) => (
                 left,
                 false,
-                owner.is_none() && mind.ai.provoke(dealer.entity, now),
+                // A hit from no one, as of a player's placed spikes, leaves it no one to chase.
+                owner.is_none()
+                    && dealer.entity != NO_CASTER
+                    && mind.ai.provoke(dealer.entity, now),
             ),
             None => {
-                self.mob_dies(target, dealer.session, now);
+                // Its chain's player's kill, a minion's hit its owner's.
+                let killer = self.player_of(dealer.root).map(|(session, _)| session);
+                self.mob_dies(target, killer, now);
                 self.hear_near_death(target, now);
                 (0.0, true, false)
             }

@@ -34,7 +34,7 @@ use crate::effects::{EffectMap, Outcome, PLAYER_TEAM, Refusal};
 use crate::entities::Marked;
 use crate::mobs::{MobSeed, TICK};
 use crate::progress::Progress;
-use crate::registry::Registry;
+use crate::registry::{Act, Registry};
 use crate::stats::{ENERGY_REGEN, MAX_ENERGY, Source, StatChange};
 use crate::test_rig::*;
 use crate::wear::BlockTool;

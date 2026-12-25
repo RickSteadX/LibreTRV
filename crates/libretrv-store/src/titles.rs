@@ -3,6 +3,7 @@
 //! world host keeps the copy that is sent to the client; these rows outlive it.
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
 
 use crate::error::Result;
 use crate::ids::AccountId;
@@ -28,6 +29,35 @@ pub struct TitleRow {
     pub worn: i64,
     /// When it was given, Unix milliseconds.
     pub granted_at: i64,
+}
+
+/// `account`'s titles and name colours as its canonical profile holds them, each in key order.
+pub(crate) fn canonical(conn: &Connection, account: AccountId) -> Result<(Value, Value)> {
+    let mut statement = conn.prepare_cached(
+        "SELECT title, favorite, seen, worn, granted_at FROM titles WHERE account_id = ?1
+         ORDER BY title",
+    )?;
+    let title = |row: &rusqlite::Row<'_>| {
+        let (title, favorite, seen, worn, at): (String, i64, i64, i64, i64) = (
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+        );
+        Ok(json!([title, favorite, seen, worn, at]))
+    };
+    let titles = statement.query_map([account], title)?;
+    let titles = titles.collect::<rusqlite::Result<Vec<Value>>>()?;
+    Ok((Value::Array(titles), json!(colours(conn, account)?)))
+}
+
+fn colours(conn: &Connection, account: AccountId) -> Result<Vec<(i64, i64)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT colour, expires_at FROM name_colours WHERE account_id = ?1 ORDER BY colour",
+    )?;
+    let rows = stmt.query_map([account], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Title and name-colour operations; obtained from [`Store::titles`].
@@ -138,11 +168,7 @@ impl Titles<'_> {
     /// The name colours `account` holds, each with when it expires (Unix milliseconds), by
     /// colour; expired ones included.
     pub fn colours(&self, account: AccountId) -> Result<Vec<(i64, i64)>> {
-        let mut stmt = self.store.conn.prepare_cached(
-            "SELECT colour, expires_at FROM name_colours WHERE account_id = ?1 ORDER BY colour",
-        )?;
-        let rows = stmt.query_map([account], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        colours(&self.store.conn, account)
     }
 
     /// Gives `account` the name colour `colour` (1 to 9) until `expires_at`, replacing the

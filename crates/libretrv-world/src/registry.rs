@@ -595,6 +595,8 @@ pub struct Departure {
     /// The writes made on leave. On error the unsaved data stays in memory and the next flush
     /// retries it.
     pub saved: Result<SaveSummary, WorldError>,
+    /// Items its cornerstone gave back that its bag had no room for: the caller's to keep.
+    pub unplaced: Vec<ItemStack>,
 }
 
 /// The result of [`Registry::transfer`].
@@ -3288,10 +3290,11 @@ impl Registry {
         let ends = self.end_posts_where(world, Instant::now(), fixture);
         self.trade_ends.extend(ends);
         self.cornerstone_hosts.remove(&account);
-        let (cornerstone, events) = self
+        let (cornerstone, mut events) = self
             .instances
             .get_mut(&world)?
             .take_cornerstone(account, part_of_move)?;
+        events.extend(self.return_unspent(world, &cornerstone));
         if !cornerstone.is_unsaved() {
             return Some((cornerstone, events, Ok(None)));
         }
@@ -3313,6 +3316,41 @@ impl Registry {
             },
         };
         Some((cornerstone, events, saved))
+    }
+
+    /// Drops the unspent items of `cornerstone`, just picked up from `world`, to its owner while it
+    /// is there; a leaving owner's go into its bag ([`Registry::leave`]).
+    fn return_unspent(&mut self, world: WorldId, cornerstone: &PlacedCornerstone) -> Vec<Outgoing> {
+        let Some(session) = self.session_of(cornerstone.owner()) else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        let unspent = cornerstone.unspent().into_iter();
+        unspent
+            .flat_map(|(cell, item)| self.drop_object_item(world, session, (cell, item), now))
+            .collect()
+    }
+
+    /// Drops the item of an object taken away at `cell` to `session`'s player.
+    fn drop_object_item(
+        &mut self,
+        world: WorldId,
+        session: SessionId,
+        (cell, item): (BlockPos, String),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let drop = LootDrop {
+            owner: session,
+            at: Position::centre_of(cell),
+            items: vec![ItemStack::new(item, 1)],
+        };
+        match self.drop_loot(world, drop, now) {
+            Ok(outcome) => outcome.events,
+            Err(error) => {
+                warn!(%session, %error, "a picked-up object's item failed");
+                Vec::new()
+            }
+        }
     }
 
     /// Takes a session's player out of its world: the others see it despawn, its cornerstone is
@@ -3354,8 +3392,17 @@ impl Registry {
         self.sessions.remove(&session);
         self.vacant.remove(&world);
         let picked = self.pick_up(store, world, player.account, false);
-        let cornerstone = picked.map_or(Ok(None), |(_, pickup, saved)| {
+        let mut unplaced = Vec::new();
+        let cornerstone = picked.map_or(Ok(None), |(lot, pickup, saved)| {
             events.extend(pickup);
+            for (_, item) in lot.unspent() {
+                let stack = ItemStack::new(item, 1);
+                let bag = &mut player.inventory;
+                match bag.add(&stack, &self.content.items, &self.ids, now) {
+                    Ok(update) => self.note_inventory(player.account, &update, None),
+                    Err(_) => unplaced.push(stack),
+                }
+            }
             saved
         });
         let flushed = match self.instances.get_mut(&world) {
@@ -3394,6 +3441,7 @@ impl Registry {
             account: player.account,
             events,
             saved,
+            unplaced,
         })
     }
 
@@ -3925,15 +3973,7 @@ impl Registry {
             .take_object(id)
             .ok_or(WorldError::UnknownSession(session))?;
         if let Some(item) = item {
-            let drop = LootDrop {
-                owner: session,
-                at: Position::centre_of(cell),
-                items: vec![ItemStack::new(item, 1)],
-            };
-            match self.drop_loot(world, drop, now) {
-                Ok(outcome) => events.extend(outcome.events),
-                Err(error) => warn!(%session, %error, "a picked-up object's item failed"),
-            }
+            events.extend(self.drop_object_item(world, session, (cell, item), now));
         }
         Ok(ObjectRemoval { object, events })
     }
@@ -5199,13 +5239,14 @@ impl Registry {
             .respawn(session, now)
     }
 
-    /// `session`'s player's click on the icon of its effect `effect` (`Instance::click_off`): what
-    /// that tells every player of its world; nothing when it is in no world.
-    pub fn click_off(&mut self, session: SessionId, effect: i64) -> Vec<Outgoing> {
+    /// `session`'s player's click at `now` on the icon of its effect `effect`
+    /// (`Instance::click_off`): what that tells every player of its world; nothing when it is in
+    /// no world.
+    pub fn click_off(&mut self, session: SessionId, effect: i64, now: Instant) -> Vec<Outgoing> {
         // The id's eight bytes as they are.
         let id = EntityId(effect as u64);
         self.located_mut(session)
-            .map(|instance| instance.click_off(session, id))
+            .map(|instance| instance.click_off(session, id, now))
             .unwrap_or_default()
     }
 
@@ -6000,10 +6041,11 @@ impl Registry {
             .instances
             .get_mut(&world)
             .ok_or(WorldError::UnknownSession(session))?;
-        let (taken, events) = instance
+        let (taken, mut events) = instance
             .take_cornerstone(owner, false)
             .ok_or(CornerstoneRejection::NotPlaced)?;
         self.cornerstone_hosts.remove(&owner);
+        events.extend(self.return_unspent(world, &taken));
         Ok(CornerstoneRemoval {
             volume: taken.volume(),
             revision,

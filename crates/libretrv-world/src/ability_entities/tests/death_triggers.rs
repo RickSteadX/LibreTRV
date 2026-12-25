@@ -285,11 +285,17 @@ fn kill_fires_killers_f17_trigger() {
     over.extend(ticks(&mut rig, 640, 1_300));
     assert!(died(&over, burnt));
     assert_eq!(changes(&over), [(9, 2.0, 3.0)]);
-    // Her minion's burn, its dealer the minion as for its own swing: no one's kill.
+    // Her minion's burn, its dealer the minion as for its own swing: her f17 does not fire, but
+    // the kill is hers.
+    rig.registry.take_acts();
     let mut theirs = apply(&mut rig, (minions, w), "burn", 1_300);
     theirs.extend(ticks(&mut rig, 1_340, 2_000));
     assert!(died(&theirs, minions), "{theirs:?}");
     assert!(changes(&theirs).is_empty(), "{theirs:?}");
+    let acts = rig.registry.take_acts();
+    let killed = |(_, act): &&(SessionId, Act)| matches!(act, Act::Killed { .. });
+    let killers: Vec<_> = acts.iter().filter(killed).map(|(by, _)| *by).collect();
+    assert_eq!(killers, [SessionId(1)]);
     // A `zq` mob's: both triggers.
     rig.place(1, 81.5, 0.5);
     let mut hit = strike(&mut rig, 2_000);

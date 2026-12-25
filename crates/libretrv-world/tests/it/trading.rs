@@ -1263,13 +1263,14 @@ fn refuses_capped_unique() {
 }
 
 /// A Marketplace buy of three of an `auctionautoconsume` potion uses one at once, its use's
-/// effect put on the buyer, and bags the other two.
+/// effect put on the buyer, and bags the other two. A dead buyer's stays whole.
 #[test]
 fn potion_stack_applies_one() {
     use libretrv_content::tables::{Effect, EffectBase, EffectDetail, Modifier, StatEffect};
     use libretrv_world::market::AUTO_CONSUME;
 
     const ID: &str = "00000000-0000-4000-8000-000000000003";
+    const SECOND: &str = "00000000-0000-4000-8000-000000000004";
     const BREW: &str = "effects/zq_potion_brew";
     let dir = tempfile::tempdir().unwrap();
     let item = |path: &str, category: &str| ItemDef {
@@ -1340,7 +1341,7 @@ fn potion_stack_applies_one() {
     let (from, at, _) = (t.registry.inventory(SessionId(1)).unwrap().items())
         .find(|(_, _, s)| s.item.prefab == POTION)
         .unwrap();
-    let ask = ListingAsk {
+    let listed = ListingAsk {
         slot: 0,
         item: Some((from, at)),
         count: 3,
@@ -1351,7 +1352,7 @@ fn potion_stack_applies_one() {
         .list_item(
             &mut t.store,
             SessionId(1),
-            &ask,
+            &listed,
             (20, 0),
             ID.to_owned(),
             start,
@@ -1379,4 +1380,35 @@ fn potion_stack_applies_one() {
         })
         .collect();
     assert!(brewed.contains(&(bob_entity, BREW)), "{brewed:?}");
+
+    // Dead at his next buy, Bob uses none of it and bags it whole.
+    (t.registry)
+        .claim_listing(&mut t.store, SessionId(1), 0, shown)
+        .unwrap();
+    let gift = [ItemStack::new(POTION, 1)];
+    (t.registry.grant_items(&mut t.store, alice, &gift, &[])).unwrap();
+    let (from, at, _) = (t.registry.inventory(SessionId(1)).unwrap().items())
+        .find(|(_, _, s)| s.item.prefab == POTION)
+        .unwrap();
+    let listed = ListingAsk {
+        item: Some((from, at)),
+        count: 1,
+        ..listed
+    };
+    let id = SECOND.to_owned();
+    (t.registry)
+        .list_item(&mut t.store, SessionId(1), &listed, (20, 0), id, shown)
+        .unwrap();
+    let later = shown + Duration::from_secs(61);
+    t.registry.kill_player(SessionId(2), later).unwrap();
+    let ask = PurchaseAsk {
+        id: SECOND,
+        count: 1,
+        ..ask
+    };
+    (t.registry)
+        .buy_listing(&mut t.store, SessionId(2), &ask, 20, None, later)
+        .unwrap();
+    let bags = t.registry.inventory(SessionId(2)).unwrap();
+    assert_eq!((bags.count_of(POTION), bags.count_of(COIN)), (3, 40));
 }

@@ -379,7 +379,7 @@ fn first_import_fills_and_snapshots() {
     assert_eq!(snapshots.len(), 1);
     assert_eq!(
         snapshots[0].snapshot_json,
-        r#"{"board_scores":[],"characters":[],"claims":[],"collections":[],"cornerstone":null,"entitlements":[],"format":7,"inventory":[],"items":[],"market_listings":[],"metrics":[],"profile_meta":null,"wallet":{"credits":0,"cubits":0}}"#
+        r#"{"board_scores":[],"characters":[],"claims":[],"collections":[],"cornerstone":null,"entitlements":[],"format":8,"inventory":[],"items":[],"market_listings":[],"metrics":[],"name_colours":[],"profile_meta":null,"titles":[],"wallet":{"credits":0,"cubits":0}}"#
     );
     assert_eq!(snapshots[0].reason, "before import.apply_first");
 

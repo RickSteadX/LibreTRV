@@ -708,6 +708,10 @@ impl WorldHost {
                 self.tell_world(world, &update);
             }
             Step::Generating => {
+                // Taken away since its rush, its item given back: no delve opens.
+                if !self.gateway_stands(entity) {
+                    return;
+                }
                 let order = self.gateway_order(entity);
                 let at = gateway_transfer(self.gateways.by_entity.get(&entity), now);
                 let Some((order, link)) = order.zip(self.gateways.link.clone()) else {
@@ -719,9 +723,11 @@ impl WorldHost {
                 };
                 if !link.ask(Ask::Rush(Box::new(rush))) {
                     warn!("the delve desk is gone: a gateway's rush is lost");
+                    return;
                 }
+                self.spend_gateway(store, entity);
             }
-            Step::Removed => self.gateway_launched(store, entity, now),
+            Step::Removed => self.gateway_launched(entity, now),
         }
     }
 
@@ -741,34 +747,50 @@ impl WorldHost {
         Some(order)
     }
 
-    /// The removal: s8, the used cell, the group's lines and flags, the index left,
-    /// each member's throttle +1.
-    fn gateway_launched(&mut self, store: &mut Store, entity: EntityId, now: Instant) {
-        let Some(gateway) = self.gateways.by_entity.get_mut(&entity) else {
+    /// Whether the object of the gateway `entity` still stands.
+    fn gateway_stands(&self, entity: EntityId) -> bool {
+        self.gateways.by_entity.get(&entity).is_some_and(|gateway| {
+            let instance = self.registry.instance(gateway.world);
+            let object = instance.and_then(|instance| instance.object_at(gateway.cell));
+            object.is_some_and(|object| object.id == gateway.object)
+        })
+    }
+
+    /// The rush of the gateway `entity` went out: its item is spent, so that taking it away gives
+    /// nothing back, and each member's throttle takes +1.
+    fn spend_gateway(&mut self, store: &mut Store, entity: EntityId) {
+        let Some(gateway) = self.gateways.by_entity.get(&entity) else {
             return;
         };
-        gateway.fields.launched = true;
-        let (world, cell, object, owner) =
-            (gateway.world, gateway.cell, gateway.object, gateway.owner());
-        let launching = gateway.launching.clone();
-        let update = wire::gateway_update(entity.0, &gateway.fields, &[field::LAUNCHED]);
-        self.tell_world(world, &update);
-        let used = self.registry.mark_used(world, cell);
-        self.route(used, None);
-        // Its owner takes it away for nothing now.
-        self.registry.live_fixture(world, object, false);
-        let data = GatewayData::builtin();
-        let (now_ms, bucket) = (crate::tower::now_ms(), data.throttle.bucket());
-        for member in launching {
-            if let Some(link) = &self.gateways.link {
-                link.leave(member);
-            }
-            self.unqueue_member(entity, member, member == owner);
+        (self.registry).live_fixture(gateway.world, gateway.object, false);
+        let bucket = GatewayData::builtin().throttle.bucket();
+        let now_ms = crate::tower::now_ms();
+        for &member in &gateway.launching {
             let mut record = DelveRecord::load(store, member).unwrap_or_default();
             record.throttle.touch(now_ms, bucket);
             if let Err(error) = record.save(store, member) {
                 warn!(account = %member, %error, "the delve throttle could not be saved");
             }
+        }
+    }
+
+    /// The removal: s8, the used cell, the group's lines and flags, the index left.
+    fn gateway_launched(&mut self, entity: EntityId, now: Instant) {
+        let Some(gateway) = self.gateways.by_entity.get_mut(&entity) else {
+            return;
+        };
+        gateway.fields.launched = true;
+        let (world, cell, owner) = (gateway.world, gateway.cell, gateway.owner());
+        let launching = gateway.launching.clone();
+        let update = wire::gateway_update(entity.0, &gateway.fields, &[field::LAUNCHED]);
+        self.tell_world(world, &update);
+        let used = self.registry.mark_used(world, cell);
+        self.route(used, None);
+        for member in launching {
+            if let Some(link) = &self.gateways.link {
+                link.leave(member);
+            }
+            self.unqueue_member(entity, member, member == owner);
         }
         debug!(gateway = entity.0, ?now, "a gateway launched");
     }
@@ -778,19 +800,22 @@ impl WorldHost {
     fn sweep_gateways(&mut self, store: &mut Store) {
         let entities: Vec<EntityId> = self.gateways.by_entity.keys().copied().collect();
         for entity in entities {
+            let stands = self.gateway_stands(entity);
             let Some(gateway) = self.gateways.by_entity.get(&entity) else {
                 continue;
             };
-            let instance = self.registry.instance(gateway.world);
-            let object = instance.and_then(|instance| instance.object_at(gateway.cell));
-            if object.is_none_or(|object| object.id != gateway.object) {
-                let members: Vec<AccountId> = gateway
+            if !stands {
+                let mut members: Vec<AccountId> = gateway
                     .fields
                     .members
                     .iter()
                     .copied()
                     .map(AccountId)
                     .collect();
+                // A group at its rush left the members' list, and only the removal unqueues it.
+                if !gateway.fields.launched {
+                    members.extend(&gateway.launching);
+                }
                 for member in members {
                     if let Some(link) = &self.gateways.link {
                         link.leave(member);

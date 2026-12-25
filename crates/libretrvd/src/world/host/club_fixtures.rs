@@ -309,10 +309,10 @@ impl WorldHost {
         let Planned { plan, log, .. } = self.fixture_plan(club, account, &request)?;
         let changes = plan.changes.clone();
         let starter = self.entry.starter_items();
-        let commit = |store: &mut Store, _: &[_], _: &[_]| {
-            let written = store
-                .clubs()
-                .write(Actor::server(), Some(account), &changes);
+        let commit = |store: &mut Store, filled: &[_], emptied: &[_]| {
+            let by = Some(account);
+            let written =
+                (store.clubs()).write_with_items(Actor::server(), by, &changes, (filled, emptied));
             written.map_err(|error| GrantError::World(error.into()))
         };
         let taken =

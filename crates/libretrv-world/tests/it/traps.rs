@@ -127,6 +127,53 @@ fn spikes_hurt_once_per_second() {
     assert!(hits.windows(2).all(|pair| pair[1].0 - pair[0].0 >= 1_000));
 }
 
+/// A mob on a player's spikes, the player far away, loses health to them for good: hurt by no one,
+/// it chases no one, so it neither walks home nor heals.
+#[test]
+fn spikes_wear_down_idle_mob() {
+    let mut t = harness();
+    let world = t
+        .registry
+        .fixed_tier_world(&mut t.store, ZoneLevel::NOVICE)
+        .unwrap();
+    let alice = PlayerSeed::new(t.account("Alice"));
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let y = SURFACE + 1;
+    // Under its place, 8 blocks beside her, and all around it.
+    for x in 4..=12 {
+        for z in -4..=4 {
+            t.edit(1, BlockPos::new(x, y, z), SPIKES).unwrap();
+        }
+    }
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let mut seed = mob("fae", 1_100.0);
+    seed.search = 0.0;
+    t.registry.spawn_mobs(SessionId(1), seed, 1, at(0)).unwrap();
+    let away = Position::new(-60.0, y as f32, 0.5);
+    t.registry
+        .move_player(SessionId(1), away, Rotation::default(), [0.0; 3])
+        .unwrap();
+    let mut healths = Vec::new();
+    for ms in (40..=25_000).step_by(40) {
+        for event in to(&t.registry.tick(at(ms)), 1) {
+            if let WorldEvent::MobHit {
+                health_after,
+                provoked,
+                ..
+            } = event
+            {
+                assert!(!provoked);
+                healths.push(health_after);
+            }
+        }
+    }
+    let falling = healths.windows(2).all(|pair| pair[1] < pair[0]);
+    assert!(falling && healths.len() >= 5, "{healths:?}");
+}
+
 /// A mob born on an air vent a player placed is launched at the vent's velocity, up 20 and 10
 /// along +z, once.
 #[test]

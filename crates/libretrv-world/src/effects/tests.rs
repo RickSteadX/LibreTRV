@@ -2272,7 +2272,7 @@ fn uplands_glide_drops_by_period() {
 #[test]
 fn uplands_scroll_only_in_uplands() {
     use crate::worlds::ZoneLevel;
-    use libretrv_content::tables::ItemDef;
+    use libretrv_content::tables::{ItemDef, REMOVABLE_COMPONENT};
     let gl = |name: &str| format!("effects/giantlands/{name}");
     let tier = |name: &str, seconds: f32, tag: &str, higher: &[&str]| {
         let mut scroll = timer(
@@ -2280,8 +2280,9 @@ fn uplands_scroll_only_in_uplands() {
             &gl("buff_mod_jump"),
             1.5,
         );
+        scroll.components.push(REMOVABLE_COMPONENT);
         if let Some(effect) = &mut scroll.effect {
-            effect.base.duration = seconds;
+            (effect.base.duration, effect.base.removable) = (seconds, true);
         }
         let scroll = tagged(scroll, &[tag]);
         let higher = (higher.iter())
@@ -2335,7 +2336,8 @@ fn uplands_scroll_only_in_uplands() {
             ms,
         );
         rig.apply(holder, holder, None, &path, Via::Applier, ms);
-        rig.instance().keep_offline(SessionId(1));
+        let now = rig.at(ms);
+        rig.instance().keep_offline(SessionId(1), now);
         true
     };
     // Outside the Uplands, a novice world, its list is refused.
@@ -2358,6 +2360,56 @@ fn uplands_scroll_only_in_uplands() {
     // The bronze under the silver is refused, the silver kept.
     assert!(!use_item(&mut rig, alice, "1hour", 3000));
     assert_eq!(left(&rig, 3000), kept(&day, 86_399_000));
+    // Clicked off, no respawn or join puts it back, and what the host keeps says it is gone.
+    let id = {
+        let mut held = rig.effects().on(alice);
+        held.find(|effect| effect.prefab == day).unwrap().id
+    };
+    let now = rig.at(4000);
+    rig.instance().click_off(SessionId(1), id, now);
+    rig.instance().put_on_boosts(SessionId(1), now);
+    assert!(!rig.held(alice).contains(&day));
+    assert!(left(&rig, 4000).is_empty());
+}
+
+/// A boss of the modification `teleport_summon` takes a living player that struck it to its side,
+/// and leaves a dead one where it fell.
+#[test]
+fn boss_takes_no_dead_player() {
+    let path = "abilities/npc/affixes/teleport_summon";
+    let swap = EffectDetail::Teleport { swap: true };
+    let mut rig = Rig::new([prefab(path, 0x14A, base(0.0), swap)]);
+    let alice = rig.join(1);
+    let mut seed = MobSeed::new("testmob", Data::builtin(), 1e9);
+    (seed.walks, seed.search, seed.ai.p_start) = (false, 0.0, 0.0);
+    seed.affix = Some("teleport_summon".to_owned());
+    let mob = rig.mobs(1, seed, 1)[0];
+    let far = Position::new(30.5, 80.0, 0.5);
+    // Alice's hit heard at each of 100 ticks from `from` ms: whether she was taken, and where to.
+    let hits = |rig: &mut Rig, from: u64| {
+        rig.instance()
+            .sim
+            .players
+            .get_mut(&SessionId(1))
+            .unwrap()
+            .position = far;
+        let mut taken = false;
+        for ms in (from..from + 4_000).step_by(40) {
+            rig.instance().sim.affix_struck.push((mob, alice, false));
+            let events = rig.registry.tick(rig.at(ms));
+            taken |= to(&events, 1)
+                .iter()
+                .any(|event| matches!(event, WorldEvent::PlayerTaken { .. }));
+        }
+        (
+            taken,
+            rig.registry.player(SessionId(1)).unwrap().position == far,
+        )
+    };
+    assert_eq!(hits(&mut rig, 40), (true, false));
+    let now = rig.at(12_000);
+    rig.registry.kill_player(SessionId(1), now).unwrap();
+    assert_eq!(hits(&mut rig, 12_040), (false, true));
 }
 
 /// `prefab`, a 0x5C, with its list `delay` seconds on and its s1.f7 `ends_with`.

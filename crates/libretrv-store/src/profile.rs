@@ -18,13 +18,15 @@ use crate::items::{self, ItemRow};
 use crate::market;
 use crate::metrics;
 use crate::shop;
+use crate::titles;
 use crate::ts::{self, Ts};
 
 /// Version of the canonical profile JSON used for snapshots and profile hashes. It is 2 since it
 /// holds the held items, 3 since its cornerstone names its slot, and 4 since it holds the wallet
 /// and the account's entitlements. It is 5 since it holds its claims, 6 since it holds its counters
-/// and scores, and 7 since it holds its market listings.
-pub(crate) const CANONICAL_FORMAT: u32 = 7;
+/// and scores, 7 since it holds its market listings, and 8 since it holds its titles and name
+/// colours.
+pub(crate) const CANONICAL_FORMAT: u32 = 8;
 
 /// Progress of one class.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -351,7 +353,7 @@ fn tracked_value<T: Serialize>(row: &Tracked<T>) -> Result<Value> {
 }
 
 /// Canonical JSON of the account's live profile rows, its wallet, entitlements, claims, counters,
-/// scores and market listings, plus a reference to its latest cornerstone revision in any slot
+/// scores, market listings, titles and name colours, plus a reference to its latest cornerstone revision in any slot
 /// (revision, slot, size, SHA-256 and fixtures; voxels are versioned in `cornerstones`).
 pub(crate) fn canonical_json(conn: &Connection, account: AccountId) -> Result<String> {
     let profile = load(conn, account)?;
@@ -370,6 +372,7 @@ pub(crate) fn canonical_json(conn: &Connection, account: AccountId) -> Result<St
         &claims,
         counters,
         listings,
+        titles::canonical(conn, account)?,
     )
 }
 
@@ -380,6 +383,7 @@ fn canonical_json_of(
     claims: &[ClaimRow],
     (metrics, board_scores): (Value, Value),
     market_listings: Value,
+    (titles, name_colours): (Value, Value),
 ) -> Result<String> {
     let rows = |values: Result<Vec<Value>>| values.map(Value::Array);
     let value = json!({
@@ -404,6 +408,8 @@ fn canonical_json_of(
         "metrics": metrics,
         "board_scores": board_scores,
         "market_listings": market_listings,
+        "titles": titles,
+        "name_colours": name_colours,
     });
     Ok(encoding::canonical_json(&value))
 }
