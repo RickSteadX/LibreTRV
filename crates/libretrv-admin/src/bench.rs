@@ -26,11 +26,11 @@ pub enum BenchActivity {
     /// Half of them fight, a quarter walk and a quarter roam.
     #[default]
     Mix,
-    /// All walk about the spawn, in sight of one another: the most movement to relay.
+    /// All run out on foot and back, in sight of one another: the most movement to relay.
     Walk,
-    /// All walk about and swing at what is near.
+    /// All do so, and fight the mobs on their way.
     Fight,
-    /// All ride their mounts far out, each its own way: the most ground to make and send.
+    /// All ride their mounts far out and back: the most map to send.
     Roam,
 }
 

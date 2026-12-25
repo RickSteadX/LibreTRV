@@ -60,9 +60,10 @@ const THREADS: usize = 4;
 /// How many players enter or leave at once.
 const AT_ONCE: usize = 8;
 
-/// How near and how far from where they gather those on foot go, and those who ride, in blocks.
-const WALKS: [f32; 2] = [0.0, 48.0];
-const RIDES: [f32; 2] = [400.0, 1_500.0];
+/// How far from where they gather those on foot run before they turn back, and those who ride, in
+/// blocks.
+const WALKS: f32 = 48.0;
+const RIDES: f32 = 400.0;
 
 /// The class level the crowd plays at, so that its fighters outlast a hit.
 const LEVEL: u32 = 30;
@@ -709,6 +710,8 @@ impl Crowd {
                 blocks: plan.blocks.clone(),
                 home: plan.at.or(plan.hunt.filter(|_| fights)),
                 reach: if rides { RIDES } else { WALKS },
+                // The golden angle from one to the next: any wave runs out all round.
+                bearing: n as f32 * 2.399_963,
                 fights,
                 rides,
                 told: Box::new(move |at| state.told(entity.0, at)),

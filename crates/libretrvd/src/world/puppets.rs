@@ -84,9 +84,9 @@ const FACE_SLACK: f32 = std::f32::consts::FRAC_PI_6;
 /// A fighting puppet seeks mobs this near, in blocks.
 const FIGHT_RANGE: f32 = 40.0;
 
-/// A walk about gives up on a point when it gets on less than so far, in blocks, in so long.
+/// A run is stopped when it gets on less than so far, in blocks, in so long.
 const STUCK_NEAR: f32 = 2.0;
-const STUCK: Duration = Duration::from_secs(4);
+const STUCK: Duration = Duration::from_secs(3);
 
 /// How long a hunting puppet goes for one mob, and how long after it set out it may come back.
 const STINT: Duration = Duration::from_secs(12);
@@ -388,9 +388,10 @@ pub(super) struct Extra {
     pub(super) blocks: Option<MadeBlocks>,
     /// The place it goes to at once; where it entered without one.
     pub(super) home: Option<[f32; 3]>,
-    /// How near and how far from that it goes.
-    pub(super) reach: [f32; 2],
-    /// Whether it fights on the way, and whether it rides its mount without a rest.
+    /// How far from that it runs before it turns back, and which way, in radians.
+    pub(super) reach: f32,
+    pub(super) bearing: f32,
+    /// Whether it fights on the way, and whether it rides its mount.
     pub(super) fights: bool,
     pub(super) rides: bool,
     /// Told each place it told its world, or `None` for one its world had no room for.
@@ -410,10 +411,14 @@ pub(super) fn live(
     seated: Seated,
     extra: Extra,
 ) -> BoxFuture<'static, ()> {
-    let stroll = Stroll {
+    let home = extra.home.unwrap_or(seated.position);
+    let pulse = Pulse {
+        home,
         reach: extra.reach,
-        rests: !extra.rides,
-        ..Stroll::about(extra.home.unwrap_or(seated.position), 0.0)
+        bearing: extra.bearing,
+        since: Instant::now(),
+        got_to: (home, Instant::now()),
+        round: None,
     };
     let mut puppet = Puppet::new(&shared, who, seated, Feed::Line(extra.frames));
     puppet.rides = extra.rides;
@@ -426,10 +431,10 @@ pub(super) fn live(
     puppet.pastime = Some(if extra.fights {
         Mode::Hunt {
             next: Instant::now(),
-            stroll,
+            pulse,
         }
     } else {
-        Mode::Wander(stroll)
+        Mode::Pulse(pulse)
     });
     Box::pin(async move {
         // Held, so that no end of commands ends it.
@@ -615,25 +620,58 @@ enum Mode {
     },
     /// Walking about.
     Wander(Stroll),
-    /// Fighting what mobs are near, else walking about.
+    /// Running out and back with its wave of the load test.
+    Pulse(Pulse),
+    /// Fighting what mobs are near, else running with its wave.
     Hunt {
         next: Instant,
-        stroll: Stroll,
+        pulse: Pulse,
     },
 }
 
-/// Where a walk had got to, and when.
+/// Where a run had got to, and when.
 type Gone = ([f32; 3], Instant);
 
-/// A walk about `home`.
+/// A run from `home` to its end and back, again and again. It turns by the clock alone, so that those
+/// who set out together, a wave of the load test, stay together: one held up on the way out has less
+/// far to go back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pulse {
+    home: [f32; 3],
+    /// How far its end is, and which way.
+    reach: f32,
+    bearing: f32,
+    /// When it first set out.
+    since: Instant,
+    /// Where it was when last seen to get on ([`STUCK`]).
+    got_to: Gone,
+    /// The way round what stopped it, until then.
+    round: Option<Gone>,
+}
+
+impl Pulse {
+    /// Where it runs at `now` at `speed`: out to its end, or back home. A leg is a little shorter
+    /// than the way, so that it turns on the run.
+    fn goal(&self, speed: f32, now: Instant) -> [f32; 3] {
+        let leg = 0.95 * self.reach / speed.max(1.0);
+        let legs = now.saturating_duration_since(self.since).as_secs_f32() / leg;
+        let [x, y, z] = self.home;
+        if (legs as u64).is_multiple_of(2) {
+            let (sin, cos) = self.bearing.sin_cos();
+            [x + self.reach * sin, y, z + self.reach * cos]
+        } else {
+            self.home
+        }
+    }
+}
+
+/// A walk about `home` within `radius`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Stroll {
     home: [f32; 3],
-    /// How near and how far from there it goes.
-    reach: [f32; 2],
-    rests: bool,
-    /// Where it goes, and where it was when last seen to get on ([`STUCK`]).
-    to: Option<([f32; 3], Gone)>,
+    radius: f32,
+    /// Where it goes.
+    to: Option<[f32; 3]>,
     /// When it sets off again.
     rest: Instant,
 }
@@ -642,8 +680,7 @@ impl Stroll {
     fn about(home: [f32; 3], radius: f32) -> Self {
         Self {
             home,
-            reach: [0.0, radius],
-            rests: true,
+            radius,
             to: None,
             rest: Instant::now(),
         }
@@ -659,6 +696,7 @@ impl Mode {
             Self::Attack { .. } => "attacking",
             Self::Fight { .. } => "fighting",
             Self::Wander(_) => "wandering",
+            Self::Pulse(_) => "running",
             Self::Hunt { .. } => "hunting",
         }
     }
@@ -2291,6 +2329,7 @@ impl Puppet {
                 }
             }
             Mode::Wander(stroll) => self.mode = Mode::Wander(self.stroll(stroll, now)),
+            Mode::Pulse(pulse) => self.mode = Mode::Pulse(self.pulse(pulse, now)),
             Mode::Attack { until, next } => {
                 if now > until {
                     self.set_mode(Mode::Idle);
@@ -2313,12 +2352,12 @@ impl Puppet {
                     self.send_inputs(inputs);
                 }
             },
-            Mode::Hunt { next, stroll } => {
+            Mode::Hunt { next, pulse } => {
                 self.mode = match self.fight(next, now, true).await {
-                    Some(next) => Mode::Hunt { next, stroll },
+                    Some(next) => Mode::Hunt { next, pulse },
                     None => Mode::Hunt {
                         next,
-                        stroll: self.stroll(stroll, now),
+                        pulse: self.pulse(pulse, now),
                     },
                 };
             }
@@ -2326,48 +2365,67 @@ impl Puppet {
         self.tell_moves(now);
     }
 
-    /// A step of its walk about: to a point of it, a rest there, then to another. It leaves a point
-    /// it gets no nearer to, as something stands in its way.
+    /// A step of its walk about: to a point of it, a rest there, then to another.
     fn stroll(&mut self, stroll: Stroll, now: Instant) -> Stroll {
+        if let Some(to) = stroll.to {
+            let inputs = self.pilot.steer(to, 0.0, ARRIVED);
+            self.send_inputs(inputs);
+            if !self.pilot.stands() {
+                return stroll;
+            }
+            let (low, high) = WANDER_REST_MS;
+            let pause = low + self.random() % (high - low);
+            return Stroll {
+                to: None,
+                rest: now + Duration::from_millis(pause),
+                ..stroll
+            };
+        }
+        if now < stroll.rest {
+            return stroll;
+        }
+        let angle = self.unit() * std::f32::consts::TAU;
+        let away = stroll.radius * self.unit().sqrt();
+        let [x, y, z] = stroll.home;
+        Stroll {
+            to: Some([x + away * angle.sin(), y, z + away * angle.cos()]),
+            ..stroll
+        }
+    }
+
+    /// A step of its run out and back ([`Pulse::goal`]). What stops it for [`STUCK`] it goes round,
+    /// to one side for a while.
+    fn pulse(&mut self, pulse: Pulse, now: Instant) -> Pulse {
         let at = self.pilot.walker.position;
         let away = |to: [f32; 3]| (to[0] - at[0]).hypot(to[2] - at[2]);
-        match stroll.to {
-            Some((to, (was, seen))) => {
-                let gets_on = away(was) >= STUCK_NEAR;
-                if !gets_on && now.saturating_duration_since(seen) >= STUCK {
-                    let inputs = self.pilot.release();
-                    self.send_inputs(inputs);
-                    return Stroll { to: None, ..stroll };
-                }
-                let inputs = self.pilot.steer(to, 0.0, ARRIVED);
-                self.send_inputs(inputs);
-                if !self.pilot.stands() {
-                    let seen = if gets_on { (at, now) } else { (was, seen) };
-                    let to = Some((to, seen));
-                    return Stroll { to, ..stroll };
-                }
-                let (low, high) = WANDER_REST_MS;
-                let pause = low + self.random() % (high - low);
-                let pause = if stroll.rests { pause } else { 0 };
-                Stroll {
-                    to: None,
-                    rest: now + Duration::from_millis(pause),
-                    ..stroll
-                }
-            }
-            None if now >= stroll.rest => {
-                let angle = self.unit() * std::f32::consts::TAU;
-                // Evenly over the ring's area.
-                let [near, far] = stroll.reach.map(|reach| reach * reach);
-                let away = (near + (far - near) * self.unit()).sqrt();
-                let [x, y, z] = stroll.home;
-                let to = [x + away * angle.sin(), y, z + away * angle.cos()];
-                Stroll {
-                    to: Some((to, (at, now))),
-                    ..stroll
-                }
-            }
-            None => stroll,
+        let goal = pulse.goal(self.pilot.walker.speed, now);
+        let round = pulse.round.filter(|(_, until)| now < *until);
+        let (to, _) = round.unwrap_or((goal, now));
+        let inputs = self.pilot.steer(to, 0.0, ARRIVED);
+        self.send_inputs(inputs);
+        let (was, seen) = pulse.got_to;
+        if away(was) >= STUCK_NEAR || away(goal) < STUCK_NEAR {
+            let got_to = (at, now);
+            return Pulse {
+                got_to,
+                round,
+                ..pulse
+            };
+        }
+        if now.saturating_duration_since(seen) < STUCK {
+            return Pulse { round, ..pulse };
+        }
+        let side = if self.random().is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        };
+        let turn = (goal[0] - at[0]).atan2(goal[2] - at[2]) + side * std::f32::consts::FRAC_PI_2;
+        let aside = [at[0] + 20.0 * turn.sin(), at[1], at[2] + 20.0 * turn.cos()];
+        Pulse {
+            got_to: (at, now),
+            round: Some((aside, now + STUCK)),
+            ..pulse
         }
     }
 
@@ -2577,6 +2635,37 @@ mod tests {
             .unwrap();
         let spawn = protocol::object_spawn(70_000, &data.mob(fae).prefab, birth, at);
         view.perceive(&spawn, 41, now);
+    }
+
+    /// A wave runs out together, turns before its end, comes back, and sets out again.
+    #[test]
+    fn pulse_turns_back_and_out_again() {
+        let since = Instant::now();
+        let pulse = |bearing| Pulse {
+            home: [100.0, 41.0, -50.0],
+            reach: 40.0,
+            bearing,
+            since,
+            got_to: ([0.0; 3], since),
+            round: None,
+        };
+        let (east, north) = (pulse(std::f32::consts::FRAC_PI_2), pulse(0.0));
+        // Ten seconds at 4 blocks a second would take it there; it turns after 9.5.
+        let goal = |pulse: &Pulse, s: f32| pulse.goal(4.0, since + Duration::from_secs_f32(s));
+        for start in [0.0, 19.0, 190.0] {
+            for s in [0.1, 9.4] {
+                let end = goal(&east, start + s);
+                assert!(
+                    (end[0] - 140.0).abs() < 0.01 && (end[2] + 50.0).abs() < 0.01,
+                    "{end:?}"
+                );
+                assert!((goal(&north, start + s)[2] + 10.0).abs() < 0.01);
+            }
+            for s in [9.6, 18.9] {
+                assert_eq!(goal(&east, start + s), east.home);
+                assert_eq!(goal(&north, start + s), north.home);
+            }
+        }
     }
 
     /// A hunter goes for a mob a while, leaves it, and comes back to it later.

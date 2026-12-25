@@ -1997,8 +1997,8 @@ pub enum BenchCommand {
 /// What a test's players do and who sees them, chosen when it starts.
 #[derive(Debug, Clone, clap::Args)]
 pub struct CrowdArgs {
-    /// mix (half fight, a quarter walk, a quarter roam), walk (about the spawn, in sight of one
-    /// another), fight, or roam (ride far out, each its own way).
+    /// mix (half fight, a quarter walk, a quarter roam), walk (out on foot and back, in sight of one
+    /// another), fight (the same, with the mobs on the way), or roam (far out on mounts and back).
     #[arg(long = "do", value_name = "WHAT", value_parser = quiet::<BenchActivity>())]
     pub activity: Option<BenchActivity>,
     /// Keep them from the real players' sight.

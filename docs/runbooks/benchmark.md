@@ -25,10 +25,11 @@ trvctl bench stop
 In game an admin types `!bench 40`, `!bench 100 fight`, `!bench` for the numbers (some 15 s later) and `!bench 0` to stop; it runs in the
 world the admin stands in, its players gathered about that spot. A test left alone stops after 30 minutes (`--minutes`).
 
-`--do` picks what they do: `walk` about the spawn in sight of one another (the most movement to relay), `fight`, `roam`
-far out on their mounts, each its own way (the most ground to make and send), or `mix`, the default: half fight, a
-quarter walk, a quarter roam. Riders leave your sight within a minute. `--hidden` keeps them all from the real players'
-sight.
+The players come in waves of 8. Each wave runs out from where they gather, in all directions, turns round at the end
+and runs back to the start, again and again. `--do` picks how: `walk` runs 48 blocks out on foot, in sight of one another
+(the most movement to relay); `fight` does too, and stops for the mobs on its way; `roam` rides 400 blocks out on mounts
+(the most map to send); `mix`, the default, is half fight, a quarter walk, a quarter roam. `--hidden` keeps them all from
+the real players' sight.
 
 ## Read it
 
