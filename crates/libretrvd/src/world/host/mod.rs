@@ -4367,6 +4367,11 @@ impl WorldHost {
             .collect()
     }
 
+    /// How long after an entry no column streams ([`StreamPacing::hold`]).
+    pub(crate) fn stream_hold(&self) -> std::time::Duration {
+        self.stream_pacing.hold
+    }
+
     /// Sets how map streaming paces the columns past a player's entry ([`StreamPacing`]).
     pub(crate) fn set_stream_pacing(&mut self, pacing: StreamPacing) {
         self.stream_pacing = pacing;

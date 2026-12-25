@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use libretrv_admin::results::{MessageCount, PuppetStatus, SeenMob};
 use libretrv_admin::{ChatChannel, EntityRef, PuppetAction};
 use libretrv_codec::RawMessage;
@@ -17,9 +18,11 @@ use libretrv_content::tables::{
 };
 use libretrv_entity::{UpdateView, Val, wires};
 use libretrv_store::{AccountId, WorldId};
+use libretrv_world::motion::MadeBlocks;
 use libretrv_world::{EntityId, MobState, ObjectCatalog, SessionId};
 use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use super::actions::{
@@ -80,6 +83,10 @@ const FACE_SLACK: f32 = std::f32::consts::FRAC_PI_6;
 
 /// A fighting puppet seeks mobs this near, in blocks.
 const FIGHT_RANGE: f32 = 40.0;
+
+/// How long a hunting puppet goes for one mob, and how long after it set out it may come back.
+const STINT: Duration = Duration::from_secs(12);
+const RETURN: Duration = Duration::from_secs(60);
 
 /// A shot leaves this high above the puppet's feet, in blocks.
 const SHOT_HEIGHT: f32 = 1.5;
@@ -251,46 +258,13 @@ impl Puppets {
         let (account, visible) = (spec.account, spec.visible);
         let (outbox, reader) = host::outbox();
         let seated = seat(shared, session, spec, (outbox, None)).await?;
-        let (world, entity, position) = (seated.world, seated.entity, seated.position);
-        let max_health = seated.max_health;
-        let engine = shared.engine_abilities();
-        let view = Arc::new(Mutex::new(View::new(position, max_health)));
-        let now = Instant::now();
-        {
-            let mut seen = lock(&view);
-            for message in &seated.direct {
-                seen.perceive(message, entity, now);
-            }
-        }
+        let (world, entity) = (seated.world, seated.entity);
         let (commands, inbox) = mpsc::channel(COMMANDS);
-        let puppet = Puppet {
-            id,
-            session,
-            entity,
-            account,
-            visible,
-            shared: Arc::clone(shared),
-            host: seated.host,
-            seat: Some(seated.seat),
-            reader,
-            gate: TickGate::default(),
-            view: Arc::clone(&view),
-            mode: Mode::Idle,
-            pilot: Pilot::new(Walker::new(position, WALK_SPEED), DRIVE.as_secs_f32(), now),
-            moving: false,
-            told_at: now,
-            started: now,
-            bar: seated.bar,
-            routing: Routing::new(entity, engine, seated.inbox),
-            shown: None,
-            shown_until: None,
-            jumps: 0,
-            jump_key: None,
-            move_keys: 0,
-            keys: 0,
-            seed: u64::from(id).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ nanos_now(),
-            respawn_asked: None,
-        };
+        let direct = seated.direct.clone();
+        let mut puppet = Puppet::new(shared, (session, account), seated, Feed::Outbox(reader));
+        (puppet.id, puppet.visible) = (id, visible);
+        puppet.perceive(&direct, Instant::now());
+        let view = Arc::clone(&puppet.view);
         shared.tracker.spawn(puppet.run(inbox));
         lock(&self.board).insert(
             id,
@@ -374,6 +348,86 @@ impl Puppets {
             .map(|handle| handle.commands.clone())
             .ok_or(PuppetError::NotFound(id))
     }
+}
+
+/// Where a puppet reads what its world sends it.
+pub(super) enum Feed {
+    /// Its outbox itself.
+    Outbox(host::OutboxReader),
+    /// The far end of a connection its outbox is served on (`super::bench`), which goes on reading
+    /// while the puppet waits for the world.
+    Line(mpsc::UnboundedReceiver<Vec<RawMessage>>),
+}
+
+impl Feed {
+    async fn recv(&mut self) -> Option<Vec<RawMessage>> {
+        match self {
+            Self::Outbox(reader) => reader.recv().await,
+            Self::Line(frames) => frames.recv().await,
+        }
+    }
+
+    /// Cancelled once it fell behind its outbox; one on a line closes its connection for it.
+    fn fell_behind(&self) -> CancellationToken {
+        match self {
+            Self::Outbox(reader) => reader.fell_behind().clone(),
+            Self::Line(_) => CancellationToken::new(),
+        }
+    }
+}
+
+/// What a puppet of the load test (`super::bench`) is beside an admin's.
+pub(super) struct Extra {
+    pub(super) frames: mpsc::UnboundedReceiver<Vec<RawMessage>>,
+    /// The blocks it walks on, so that its steps take none of its world's thread; `None` to ask the
+    /// world, as an admin's puppet does.
+    pub(super) blocks: Option<MadeBlocks>,
+    /// Its walking speed, its MovementSpeed's ([`WALK_SPEED`]).
+    pub(super) speed: f32,
+    /// The place it goes to at once; where it entered without one.
+    pub(super) home: Option<[f32; 3]>,
+    /// How far about that it walks, and whether it fights on the way.
+    pub(super) radius: f32,
+    pub(super) fights: bool,
+    /// Told each place it told its world, or `None` for one its world had no room for.
+    pub(super) told: Told,
+    /// Ends it: it leaves its world.
+    pub(super) stop: CancellationToken,
+}
+
+/// What [`Extra::told`] calls.
+pub(super) type Told = Box<dyn Fn(Option<[f32; 3]>) + Send + Sync>;
+
+/// Lives as a player of the load test until `extra.stop`, then leaves. Boxed, as a puppet's commands
+/// can start a load test in turn.
+pub(super) fn live(
+    shared: Arc<Shared>,
+    who: (SessionId, AccountId),
+    seated: Seated,
+    extra: Extra,
+) -> BoxFuture<'static, ()> {
+    let stroll = Stroll::about(extra.home.unwrap_or(seated.position), extra.radius);
+    let mut puppet = Puppet::new(&shared, who, seated, Feed::Line(extra.frames));
+    puppet.pilot.walker.speed = extra.speed;
+    puppet.blocks = extra.blocks;
+    puppet.told = Some(extra.told);
+    puppet.ends = extra.stop;
+    if let Some(home) = extra.home {
+        puppet.land_at(home, Instant::now());
+    }
+    puppet.pastime = Some(if extra.fights {
+        Mode::Hunt {
+            next: Instant::now(),
+            stroll,
+        }
+    } else {
+        Mode::Wander(stroll)
+    });
+    Box::pin(async move {
+        // Held, so that no end of commands ends it.
+        let (_commands, inbox) = mpsc::channel(1);
+        puppet.run(inbox).await;
+    })
 }
 
 /// A player trvd runs itself, as its world took it in ([`seat`]).
@@ -551,13 +605,35 @@ enum Mode {
     Fight {
         next: Instant,
     },
-    /// Walking about `home` within `radius`: to `to`, or resting until `rest`.
-    Wander {
-        home: [f32; 3],
-        radius: f32,
-        to: Option<[f32; 3]>,
-        rest: Instant,
+    /// Walking about.
+    Wander(Stroll),
+    /// Fighting what mobs are near, else walking about.
+    Hunt {
+        next: Instant,
+        stroll: Stroll,
     },
+}
+
+/// A walk about `home` within `radius`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Stroll {
+    home: [f32; 3],
+    radius: f32,
+    /// Where it goes, until it gives up on it, as something stands in its way.
+    to: Option<([f32; 3], Instant)>,
+    /// When it sets off again.
+    rest: Instant,
+}
+
+impl Stroll {
+    fn about(home: [f32; 3], radius: f32) -> Self {
+        Self {
+            home,
+            radius,
+            to: None,
+            rest: Instant::now(),
+        }
+    }
 }
 
 impl Mode {
@@ -568,7 +644,8 @@ impl Mode {
             Self::Follow { .. } => "following",
             Self::Attack { .. } => "attacking",
             Self::Fight { .. } => "fighting",
-            Self::Wander { .. } => "wandering",
+            Self::Wander(_) => "wandering",
+            Self::Hunt { .. } => "hunting",
         }
     }
 }
@@ -586,6 +663,8 @@ struct Seen {
     /// Its AI state from its last state update, if one came ([`mob_state`]).
     state: Option<MobState>,
     hit: bool,
+    /// When a hunter went for it last ([`View::prey`]).
+    hunted: Option<Instant>,
 }
 
 impl Seen {
@@ -815,6 +894,7 @@ impl View {
                     dying: false,
                     state: None,
                     hit: false,
+                    hunted: None,
                 },
             );
         } else if let Some(gone) = reading::parse_object_despawn(message) {
@@ -943,6 +1023,26 @@ impl View {
             .map(|(entity, at, _)| (entity, at))
     }
 
+    /// The nearest of those within `range` of `from` a hunter goes for: one it went for already it
+    /// leaves after [`STINT`], an NPC, a mob out of its reach or one too strong for it, and comes
+    /// back to after [`RETURN`].
+    fn prey(&mut self, from: [f32; 3], range: f32, now: Instant) -> Option<[f32; 3]> {
+        let since = |seen: &Seen| seen.hunted.map(|at| now.saturating_duration_since(at));
+        let again = |seen: &Seen| since(seen).is_none_or(|since| since >= RETURN);
+        let away = |seen: &Seen| libretrv_world::mobs::distance(from, seen.position(now));
+        let prey = (self.mobs.values_mut())
+            .filter(|seen| !seen.is_dead())
+            .filter(|seen| again(seen) || since(seen).is_some_and(|since| since < STINT))
+            .map(|seen| (away(seen), seen))
+            .filter(|(away, _)| *away <= range)
+            .min_by(|a, b| a.0.total_cmp(&b.0))?
+            .1;
+        if again(prey) {
+            prey.hunted = Some(now);
+        }
+        Some(prey.position(now))
+    }
+
     /// Where the entity `entity` is, as the messages put it: a mob or a player.
     fn whereabouts(&self, entity: u64, now: Instant) -> Option<[f32; 3]> {
         self.mobs
@@ -969,7 +1069,14 @@ struct Puppet {
     host: WorldHandle,
     /// Its account's seat (`crate::world_threads`), until its leave ran.
     seat: Option<OwnedMutexGuard<()>>,
-    reader: host::OutboxReader,
+    feed: Feed,
+    /// The blocks it walks on off its world's thread, when it does ([`Extra::blocks`]).
+    blocks: Option<MadeBlocks>,
+    /// Ends it: trvd's shutdown, or the end of its load test.
+    ends: CancellationToken,
+    /// What it does whenever it has nothing else to do.
+    pastime: Option<Mode>,
+    told: Option<Told>,
     gate: TickGate,
     view: Arc<Mutex<View>>,
     mode: Mode,
@@ -1446,20 +1553,67 @@ fn normalized(v: [f32; 3]) -> Option<[f32; 3]> {
 }
 
 impl Puppet {
+    /// The player `seated`, `session` of `account`, reading `feed`: visible, idle and numberless.
+    fn new(
+        shared: &Arc<Shared>,
+        (session, account): (SessionId, AccountId),
+        seated: Seated,
+        feed: Feed,
+    ) -> Self {
+        let now = Instant::now();
+        let walker = Walker::new(seated.position, WALK_SPEED);
+        Self {
+            id: 0,
+            session,
+            entity: seated.entity,
+            account,
+            visible: true,
+            shared: Arc::clone(shared),
+            host: seated.host,
+            seat: Some(seated.seat),
+            feed,
+            blocks: None,
+            ends: shared.shutdown.clone(),
+            pastime: None,
+            told: None,
+            gate: TickGate::default(),
+            view: Arc::new(Mutex::new(View::new(seated.position, seated.max_health))),
+            mode: Mode::Idle,
+            pilot: Pilot::new(walker, DRIVE.as_secs_f32(), now),
+            moving: false,
+            told_at: now,
+            started: now,
+            bar: seated.bar,
+            routing: Routing::new(seated.entity, shared.engine_abilities(), seated.inbox),
+            shown: None,
+            shown_until: None,
+            jumps: 0,
+            jump_key: None,
+            move_keys: 0,
+            keys: 0,
+            seed: session.0.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ nanos_now(),
+            respawn_asked: None,
+        }
+    }
+
     async fn run(mut self, mut inbox: mpsc::Receiver<Command>) {
         let mut drive = tokio::time::interval(DRIVE);
         drive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let shutdown = self.shared.shutdown.clone();
-        let behind = self.reader.fell_behind().clone();
+        let ends = self.ends.clone();
+        let behind = self.feed.fell_behind();
         loop {
             tokio::select! {
-                () = shutdown.cancelled() => break,
+                () = ends.cancelled() => break,
                 () = behind.cancelled() => {
                     info!(puppet = self.id, "the puppet fell behind its outbox; it leaves");
                     break;
                 }
-                frame = self.reader.recv() => {
+                frame = self.feed.recv() => {
                     let Some(frame) = frame else {
+                        // As a client whose connection ended.
+                        if matches!(self.feed, Feed::Line(_)) {
+                            break;
+                        }
                         // The host took it out (its account entered as a player).
                         info!(puppet = self.id, "the world let the puppet go");
                         lock(&self.view).mode = "gone";
@@ -1666,12 +1820,10 @@ impl Puppet {
             PuppetAction::Class { class } => {
                 return self.switch_class(class.as_str()).await.map(Some);
             }
-            PuppetAction::Wander { radius } => self.set_mode(Mode::Wander {
-                home: self.pilot.walker.position,
-                radius: radius.clamp(0.5, 32.0),
-                to: None,
-                rest: now,
-            }),
+            PuppetAction::Wander { radius } => {
+                let home = self.pilot.walker.position;
+                self.set_mode(Mode::Wander(Stroll::about(home, radius.clamp(0.5, 32.0))));
+            }
             PuppetAction::Equip { prefab } => {
                 let (session, prefab) = (self.session, prefab.as_str().to_owned());
                 return self
@@ -1862,7 +2014,7 @@ impl Puppet {
     /// Waits `hold`, its frames read meanwhile as its client reads them; the time after.
     async fn hold(&mut self, hold: Duration) -> Instant {
         let until = Instant::now() + hold;
-        while let Ok(Some(frame)) = tokio::time::timeout_at(until, self.reader.recv()).await {
+        while let Ok(Some(frame)) = tokio::time::timeout_at(until, self.feed.recv()).await {
             self.perceive(&frame, Instant::now());
         }
         tokio::time::sleep_until(until).await;
@@ -1983,7 +2135,10 @@ impl Puppet {
     }
 
     fn set_mode(&mut self, mode: Mode) {
-        if !matches!(mode, Mode::Attack { .. } | Mode::Fight { .. }) {
+        if !matches!(
+            mode,
+            Mode::Attack { .. } | Mode::Fight { .. } | Mode::Hunt { .. }
+        ) {
             self.end_shown();
         }
         self.mode = mode;
@@ -2086,7 +2241,11 @@ impl Puppet {
             self.end_shown();
         }
         match self.mode {
-            Mode::Idle => {}
+            Mode::Idle => {
+                if let Some(pastime) = self.pastime {
+                    self.set_mode(pastime);
+                }
+            }
             Mode::Walk { to } => {
                 let inputs = self.pilot.steer(to, 0.0, ARRIVED);
                 self.send_inputs(inputs);
@@ -2113,43 +2272,7 @@ impl Puppet {
                     }
                 }
             }
-            Mode::Wander {
-                home,
-                radius,
-                to,
-                rest,
-            } => match to {
-                Some(to) => {
-                    let inputs = self.pilot.steer(to, 0.0, ARRIVED);
-                    self.send_inputs(inputs);
-                    if self.pilot.stands() {
-                        let (low, high) = WANDER_REST_MS;
-                        let pause = low + self.random() % (high - low);
-                        self.mode = Mode::Wander {
-                            home,
-                            radius,
-                            to: None,
-                            rest: now + Duration::from_millis(pause),
-                        };
-                    }
-                }
-                None if now >= rest => {
-                    let angle = self.unit() * std::f32::consts::TAU;
-                    let away = radius * self.unit().sqrt();
-                    let to = [
-                        home[0] + away * angle.sin(),
-                        home[1],
-                        home[2] + away * angle.cos(),
-                    ];
-                    self.mode = Mode::Wander {
-                        home,
-                        radius,
-                        to: Some(to),
-                        rest,
-                    };
-                }
-                None => {}
-            },
+            Mode::Wander(stroll) => self.mode = Mode::Wander(self.stroll(stroll, now)),
             Mode::Attack { until, next } => {
                 if now > until {
                     self.set_mode(Mode::Idle);
@@ -2165,50 +2288,107 @@ impl Puppet {
                     .await;
                 }
             }
-            Mode::Fight { next } => {
-                let position = self.pilot.walker.position;
-                let target = lock(&self.view).nearest_mob(position, FIGHT_RANGE, now);
-                match target {
-                    None => {
-                        self.end_shown();
-                        let inputs = self.pilot.release();
-                        self.send_inputs(inputs);
-                    }
-                    Some((_, at))
-                        if self.pilot.walker.forward
-                            || (at[0] - position[0]).hypot(at[2] - position[2])
-                                > CLOSE_IN + FIGHT_SLACK =>
-                    {
-                        // Walking, it holds no attack.
-                        self.end_shown();
-                        let inputs = self.pilot.steer(at, CLOSE_IN, FIGHT_SLACK);
-                        self.send_inputs(inputs);
-                        // The first swing comes FIRST_SWING after it lets go, as after a begin.
-                        self.mode = Mode::Fight {
-                            next: now + FIRST_SWING,
-                        };
-                    }
-                    Some((_, at)) => {
-                        let yaw = self.pilot.face_towards(at, TURN_STEP);
-                        self.send_inputs(Inputs {
-                            yaw,
-                            ..Inputs::default()
-                        });
-                        self.hold_basic_attack();
-                        if now >= next {
-                            self.mode = Mode::Fight {
-                                next: now + SWING_PERIOD,
-                            };
-                            self.strike(Strike::Swing {
-                                yaw: Some(self.pilot.walker.yaw),
-                            })
-                            .await;
-                        }
-                    }
+            Mode::Fight { next } => match self.fight(next, now, false).await {
+                Some(next) => self.mode = Mode::Fight { next },
+                None => {
+                    let inputs = self.pilot.release();
+                    self.send_inputs(inputs);
                 }
+            },
+            Mode::Hunt { next, stroll } => {
+                self.mode = match self.fight(next, now, true).await {
+                    Some(next) => Mode::Hunt { next, stroll },
+                    None => Mode::Hunt {
+                        next,
+                        stroll: self.stroll(stroll, now),
+                    },
+                };
             }
         }
         self.tell_moves(now);
+    }
+
+    /// A step of its walk about: to a point of it, a rest there, then to another.
+    fn stroll(&mut self, stroll: Stroll, now: Instant) -> Stroll {
+        match stroll.to {
+            Some((to, until)) if now < until => {
+                let inputs = self.pilot.steer(to, 0.0, ARRIVED);
+                self.send_inputs(inputs);
+                if !self.pilot.stands() {
+                    return stroll;
+                }
+                let (low, high) = WANDER_REST_MS;
+                let pause = low + self.random() % (high - low);
+                Stroll {
+                    to: None,
+                    rest: now + Duration::from_millis(pause),
+                    ..stroll
+                }
+            }
+            // It gives up on it.
+            Some(_) => {
+                let inputs = self.pilot.release();
+                self.send_inputs(inputs);
+                Stroll { to: None, ..stroll }
+            }
+            None if now >= stroll.rest => {
+                let angle = self.unit() * std::f32::consts::TAU;
+                let away = stroll.radius * self.unit().sqrt();
+                let [x, y, z] = stroll.home;
+                let to = [x + away * angle.sin(), y, z + away * angle.cos()];
+                let [at_x, _, at_z] = self.pilot.walker.position;
+                let way = (to[0] - at_x).hypot(to[2] - at_z) / self.pilot.walker.speed.max(1.0);
+                let until = now + Duration::from_secs_f32(1.5 * way + 2.0);
+                Stroll {
+                    to: Some((to, until)),
+                    ..stroll
+                }
+            }
+            None => stroll,
+        }
+    }
+
+    /// A step of its fight with the nearest mob in reach of a walk: to it, or a swing at it when
+    /// `next` has come; one that `hunts` leaves what it cannot hit ([`View::prey`]). When the next
+    /// swing is due; `None` without a mob, its attack ended.
+    async fn fight(&mut self, next: Instant, now: Instant, hunts: bool) -> Option<Instant> {
+        let position = self.pilot.walker.position;
+        let target = {
+            let mut view = lock(&self.view);
+            if hunts {
+                view.prey(position, FIGHT_RANGE, now)
+            } else {
+                let nearest = view.nearest_mob(position, FIGHT_RANGE, now);
+                nearest.map(|(_, at)| at)
+            }
+        };
+        let Some(at) = target else {
+            self.end_shown();
+            return None;
+        };
+        let away = (at[0] - position[0]).hypot(at[2] - position[2]);
+        if self.pilot.walker.forward || away > CLOSE_IN + FIGHT_SLACK {
+            // Walking, it holds no attack.
+            self.end_shown();
+            let inputs = self.pilot.steer(at, CLOSE_IN, FIGHT_SLACK);
+            self.send_inputs(inputs);
+            // The first swing comes FIRST_SWING after it lets go, as after a begin.
+            return Some(now + FIRST_SWING);
+        }
+        let yaw = self.pilot.face_towards(at, TURN_STEP);
+        self.send_inputs(Inputs {
+            yaw,
+            ..Inputs::default()
+        });
+        self.hold_basic_attack();
+        if now < next {
+            return Some(next);
+        }
+        self.strike(Strike::Swing {
+            yaw: Some(self.pilot.walker.yaw),
+        })
+        .await;
+        Some(now + SWING_PERIOD)
     }
 
     /// Tells the world where it is, as a client's `MovementUpdate`s do: every [`MOVE_PERIOD`]
@@ -2231,6 +2411,10 @@ impl Puppet {
     async fn advance(&mut self, now: Instant) {
         let seconds = self.pilot.elapse(now);
         if seconds <= 0.0 {
+            return;
+        }
+        if let Some(blocks) = &self.blocks {
+            self.pilot.walker.advance(seconds, blocks);
             return;
         }
         let (session, walker) = (self.session, self.pilot.walker);
@@ -2302,7 +2486,11 @@ impl Puppet {
             time: now.saturating_duration_since(self.started).as_secs_f64(),
             interval: MOVE_PERIOD.as_secs_f32(),
         };
-        if let Some(tick) = self.gate.tick(self.session, &update) {
+        let tick = self.gate.tick(self.session, &update);
+        if let Some(told) = &self.told {
+            told(tick.is_some().then_some(position));
+        }
+        if let Some(tick) = tick {
             self.host.post_tick(tick);
         }
     }
@@ -2342,6 +2530,24 @@ mod tests {
             .unwrap();
         let spawn = protocol::object_spawn(70_000, &data.mob(fae).prefab, birth, at);
         view.perceive(&spawn, 41, now);
+    }
+
+    /// A hunter goes for a mob a while, leaves it, and comes back to it later.
+    #[test]
+    fn hunter_leaves_and_returns() {
+        let now = Instant::now();
+        let mut view = View::new([0.0; 3], 100.0);
+        shown_mob(&mut view, now);
+        let from = [10.5, 41.0, 22.0];
+        let mut hunts = |after: Duration| view.prey(from, FIGHT_RANGE, now + after).is_some();
+        let short = Duration::from_millis(1);
+        assert!(hunts(Duration::ZERO) && hunts(STINT - short));
+        assert!(!hunts(STINT) && !hunts(RETURN - short));
+        assert!(hunts(RETURN) && hunts(RETURN + STINT - short) && !hunts(RETURN + STINT));
+        assert!(
+            view.prey([90.0, 41.0, 22.0], FIGHT_RANGE, now + 3 * RETURN)
+                .is_none()
+        );
     }
 
     /// Every emote the admin API names has the client's `StartEmote` number, 10 for the bow.

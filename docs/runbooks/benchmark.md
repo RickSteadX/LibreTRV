@@ -11,7 +11,8 @@ trvctl bench run WORLD                                 # 8, 16, 32, then 64 play
 trvctl bench run WORLD --players 50,100,150 --hold 30 --do fight
 ```
 
-It prints a line at each step and takes the players out at the end, or on Ctrl-C. To watch from inside the game, set the
+Each step's players settle in for 12 s first, since many entering at once load the world in a way that says nothing of
+how it bears them later. It prints a line at each step and takes the players out at the end, or on Ctrl-C. To watch from inside the game, set the
 number by hand:
 
 ```sh
@@ -21,12 +22,13 @@ trvctl bench show                                      # the last 10 seconds
 trvctl bench stop
 ```
 
-In game an admin types `!bench 40`, `!bench 100 fight`, `!bench` for the numbers and `!bench 0` to stop; it runs in the
-world the admin stands in. A test left alone stops after 30 minutes (`--minutes`).
+In game an admin types `!bench 40`, `!bench 100 fight`, `!bench` for the numbers (some 15 s later) and `!bench 0` to stop; it runs in the
+world the admin stands in, its players gathered about that spot. A test left alone stops after 30 minutes (`--minutes`).
 
 `--do` picks what they do: `walk` about the spawn in sight of one another (the most movement to relay), `fight`, `roam`
 far out on their own (the most ground to make and send), or `mix`, the default: half fight, a quarter walk, a quarter
-roam. `--hidden` keeps them from the real players' sight.
+roam. Real players never see the roaming ones, which skim the ground faster than a client can show; `--hidden` keeps the
+others from their sight too.
 
 ## Read it
 

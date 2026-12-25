@@ -6,8 +6,13 @@
 //! end on loopback. What is left out is the login and what a client sends beside its moves. The
 //! crowd's ends and its walking run on threads of their own ([`THREAD`]), so that what they take is
 //! told apart from what serving takes.
+//!
+//! Those who walk and fight are puppets ([`super::puppets`]), who move as the client moves a player
+//! it is shown, blocks in their way and all: another walk would jump about on a real player's
+//! screen. Those who ride far out ([`Rider`]) skim the ground at a mount's speed, so no real player
+//! is shown them.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -25,20 +30,21 @@ use libretrv_codec::RawMessage;
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::typed::Message;
 use libretrv_frame::FrameCodec;
-use libretrv_store::{AccountId, Store, WorldId};
-use libretrv_world::{AdventureGround, EntityId, SessionId};
+use libretrv_store::{AccountId, WorldId};
+use libretrv_world::motion::MadeBlocks;
+use libretrv_world::{AdventureGround, EntityId, Position, SessionId};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
-use tokio::sync::{OwnedMutexGuard, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::codec::Decoder;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::host::{self, Delivery, OutboxReader, Strike, TickGate};
+use super::host::{self, Delivery, OutboxReader, TickGate};
 use super::net_event::MovementUpdate;
-use super::puppets::{self, PuppetSpec, Seated};
+use super::puppets::{self, Extra, PuppetSpec, Seated};
 use super::{game, mapdata};
 use crate::admin::admin_world;
 use crate::net::{Conn, ConnSettings, lock};
@@ -60,14 +66,11 @@ const AT_ONCE: usize = 8;
 
 /// A player's step: the real client's `MovementUpdate` cadence, 5 a second.
 const STEP: Duration = Duration::from_millis(200);
-/// The steps between a fighter's swings ([`super::actions::SWING_PERIOD`]) and between its looks
-/// whether it died.
-const SWING_STEPS: u32 = 2;
-const REVIVE_STEPS: u32 = 10;
-
-/// How fast one walks, a player's speed on foot, and rides, in blocks a second.
-const WALK_SPEED: f32 = 8.0;
+/// How fast one walks when its world does not tell its speed, and rides, in blocks a second.
+const WALK_SPEED: f32 = 4.0;
 const RIDE_SPEED: f32 = 20.0;
+/// How near and how far from where it entered a rider goes, in blocks.
+const RIDES: [f32; 2] = [400.0, 1_500.0];
 
 /// The class level the crowd plays at, so that its fighters outlast a hit.
 const LEVEL: u32 = 30;
@@ -75,12 +78,9 @@ const LEVEL: u32 = 30;
 /// The draw distance its clients report, in blocks: the game's default.
 const DRAW_DISTANCE: u32 = 192;
 
-/// The movement keys of walking forward (`SetInput`).
-const FORWARD: i64 = 1;
-
-/// Swings and turns of one player waiting for the world's thread, at most; past it they are dropped,
-/// as a client's movement ticks are ([`host::TICKS_IN_FLIGHT`]).
-const WAITING: u32 = host::TICKS_IN_FLIGHT as u32;
+/// How many times the map stream's hold after an entry ([`super::columns::StreamPacing`]) the crowd
+/// settles after the last one entered: 12 s, by when each has its map.
+const SETTLE_HOLDS: u32 = 4;
 
 /// The sends of a player still looked up when it arrives at another: 3.2 s of them.
 const SENDS: usize = 16;
@@ -93,6 +93,8 @@ pub(crate) struct Ask {
     pub(crate) activity: Option<BenchActivity>,
     pub(crate) hidden: bool,
     pub(crate) minutes: Option<u32>,
+    /// Where the players gather when a test starts; about the spawn without.
+    pub(crate) at: Option<[f32; 3]>,
 }
 
 /// The load test of a running trvd, one at a time ([`crate::server::Shared`]).
@@ -115,10 +117,18 @@ struct Plan {
     name: String,
     activity: BenchActivity,
     hidden: bool,
-    /// The ground the players walk on; `None` in a world without one of its own making, where they
-    /// stay at the height they entered at.
+    /// The ground the riders skim; `None` in a world without one of its own making, where they stay
+    /// at the height they entered at.
     ground: Option<Arc<AdventureGround>>,
+    /// The blocks they walk on ([`Extra::blocks`]).
+    blocks: Option<MadeBlocks>,
     host: WorldHandle,
+    /// How long those who entered settle before they are measured.
+    settle: Duration,
+    /// Where they gather ([`Ask::at`]).
+    at: Option<[f32; 3]>,
+    /// Where those who fight go without that.
+    hunt: Option<[f32; 3]>,
 }
 
 /// How many players a test should have, and until when.
@@ -204,17 +214,27 @@ impl Run {
             let served = crate::travel::serve_named(shared, world).await;
             (served.ok().flatten()).ok_or_else(|| format!("world {world} is not served"))?
         };
-        let ground =
-            move |host: &host::WorldHost| host.registry().instance(world)?.adventure_ground();
-        let ground = (instance.host.call_world(move |_, host| ground(host)).await)
-            .map_err(|gone| gone.to_string())?;
+        let made = move |host: &host::WorldHost| {
+            let instance = host.registry().instance(world);
+            let ground = instance.and_then(|instance| instance.adventure_ground());
+            let blocks = instance.and_then(|instance| instance.made_blocks());
+            let hunt = (instance.zip(ground.as_deref()))
+                .and_then(|(instance, ground)| hunting_ground(ground, instance.spawn()));
+            (ground, blocks, hunt, host.stream_hold())
+        };
+        let made = instance.host.call_world(move |_, host| made(host)).await;
+        let (ground, blocks, hunt, hold) = made.map_err(|gone| gone.to_string())?;
         let plan = Arc::new(Plan {
             world,
             name: instance.world.name.clone(),
             activity: ask.activity.unwrap_or_default(),
             hidden: ask.hidden,
             ground,
+            blocks,
             host: instance.host.clone(),
+            settle: hold * SETTLE_HOLDS,
+            at: ask.at,
+            hunt,
         });
         let state = Arc::new(State::new());
         let started = Arc::clone(&state);
@@ -254,6 +274,7 @@ impl Run {
 
     fn status(&self, seconds: u32) -> BenchStatus {
         let goal = *self.goal.borrow();
+        let settling = lock(&self.state.settled).saturating_duration_since(Instant::now());
         BenchStatus {
             world: Some(admin_world(self.plan.world)),
             world_name: Some(self.plan.name.clone()),
@@ -265,6 +286,7 @@ impl Run {
                 .ends
                 .saturating_duration_since(Instant::now())
                 .as_secs(),
+            settling: settling.as_secs_f64().ceil() as u64,
             trouble: lock(&self.state.trouble).clone(),
             window: self.state.window(seconds),
         }
@@ -288,7 +310,10 @@ struct State {
     /// Each player's last sends, by its entity, and how long they took to arrive at the others.
     sends: Mutex<HashMap<u64, VecDeque<Sent>>>,
     relays: Mutex<Histogram>,
-    /// A reading a second since the head count last changed, the newest last.
+    /// When the readings of these players start: not while they enter and load the map, a rush that
+    /// says nothing of how the world bears them.
+    settled: Mutex<Instant>,
+    /// A reading a second since then, the newest last.
     readings: Mutex<VecDeque<Reading>>,
 }
 
@@ -318,12 +343,16 @@ impl State {
             dropped: AtomicU64::new(0),
             sends: Mutex::default(),
             relays: Mutex::default(),
+            settled: Mutex::new(Instant::now()),
             readings: Mutex::default(),
         }
     }
 
     /// Reads trvd's counts, those of the world `name` and its thread among them.
     fn read(&self, shared: &Shared, name: &str) {
+        if Instant::now() < *lock(&self.settled) {
+            return;
+        }
         let metrics = crate::operations::metrics(shared);
         let is = |worlds: &Vec<String>| worlds.iter().any(|world| world == name);
         let thread = metrics.threads.into_iter().find(|row| is(&row.worlds));
@@ -350,15 +379,19 @@ impl State {
         }
     }
 
-    /// What happened over the last `seconds`, or since the head count changed when that is less.
+    /// What happened over the last `seconds`, or since the players settled when that is less.
     fn window(&self, seconds: u32) -> Option<BenchWindow> {
         let readings = lock(&self.readings);
         let back = readings.len().checked_sub(seconds as usize + 1);
         Some(window(readings.get(back.unwrap_or(0))?, readings.back()?)).flatten()
     }
 
-    /// The player `entity` sent that it is at `position`.
-    fn sent(&self, entity: u64, position: [f32; 3]) {
+    /// The player `entity` told its world that it is at `position`; `None` when it had no room.
+    fn told(&self, entity: u64, position: Option<[f32; 3]>) {
+        let Some(position) = position else {
+            self.dropped.fetch_add(1, Relaxed);
+            return;
+        };
         let mut all = lock(&self.sends);
         let sends = all.entry(entity).or_default();
         if sends.len() == SENDS {
@@ -367,14 +400,18 @@ impl State {
         sends.push_back((position.map(f32::to_bits), Instant::now()));
     }
 
-    /// The messages of a frame that came at a client's end.
-    fn received(&self, messages: impl Iterator<Item = RawMessage>) {
+    /// The messages of a frame that came at the client's end of a player who was told of the players
+    /// `known` before. Its first sight of another tells where that one stood a while ago, so only
+    /// the moves after it are timed.
+    fn received(&self, known: &mut HashSet<u64>, messages: &[RawMessage]) {
         let now = Instant::now();
         let (mut columns, mut moves) = (0, Vec::new());
         for message in messages {
             if message.type_id == wire::WorldMapData::TYPE_ID {
                 columns += 1;
-            } else if let Some((entity, at, _)) = reading::parse_transform_update(&message) {
+            } else if let Some((entity, at, _)) = reading::parse_transform_update(message)
+                && !known.insert(entity)
+            {
                 moves.push((entity, at.map(f32::to_bits)));
             }
         }
@@ -394,6 +431,18 @@ impl State {
         took.into_iter()
             .for_each(|took| relays.record_duration(took));
     }
+}
+
+/// Dry land some way out of `spawn`, which mobs keep away from; `None` where there is none.
+fn hunting_ground(ground: &AdventureGround, spawn: Position) -> Option<[f32; 3]> {
+    (0..16).find_map(|n| {
+        let angle = n as f32 / 16.0 * std::f32::consts::TAU;
+        let x = spawn.x + 160.0 * angle.sin();
+        let z = spawn.z + 160.0 * angle.cos();
+        let (bx, bz) = (x.floor() as i32, z.floor() as i32);
+        let height = ground.height(bx, bz);
+        (height > ground.water_top(bx, bz)).then_some([x, height as f32 + 2.0, z])
+    })
 }
 
 /// What trvd did between two readings; `None` when they are the same one.
@@ -447,15 +496,16 @@ fn window(from: &Reading, to: &Reading) -> Option<BenchWindow> {
 /// How the world bore it: a think every 40 ms is what every move, hit and mob waits for.
 fn verdict(window: &BenchWindow) -> BenchVerdict {
     let relay = window.relay_p99_ms.unwrap_or(0.0);
-    let past = |late: f64, think: f64, slow: f64, busy: f64| {
+    let past = |late: f64, think: f64, busy: f64| {
         window.late_percent > late
             || window.think_p99_ms > think
-            || relay > slow
             || window.world_thread_percent > busy
     };
-    if window.dropped > 0 || past(5.0, 120.0, 250.0, 90.0) {
+    // Falling behind shows in every other move, one hitch in the slowest alone.
+    let behind = window.relay_p50_ms.is_some_and(|relay| relay > 100.0);
+    if window.dropped > 0 || behind || past(5.0, 120.0, 90.0) {
         BenchVerdict::Overloaded
-    } else if past(0.5, 40.0, 100.0, 60.0) {
+    } else if relay > 100.0 || past(0.5, 40.0, 60.0) {
         BenchVerdict::Strained
     } else {
         BenchVerdict::Smooth
@@ -499,12 +549,11 @@ struct Crowd {
 
 /// One of them, in the world.
 struct Player {
-    session: SessionId,
     account: AccountId,
-    seat: OwnedMutexGuard<()>,
-    /// Ends its tasks.
+    /// Ends it.
     stop: CancellationToken,
-    walk: tokio::task::JoinHandle<()>,
+    /// What it does until then; over once it left.
+    life: tokio::task::JoinHandle<()>,
 }
 
 impl Crowd {
@@ -519,7 +568,7 @@ impl Crowd {
             let wanted = if over { 0 } else { goal.players as usize };
             let (here, stuck) = (self.players.len(), lock(&self.state.trouble).is_some());
             if wanted == 0 {
-                // All stand still at once, so that a world they overloaded lets them go.
+                // All stop at once, so that a world they overloaded lets them go.
                 self.players.iter().for_each(|player| player.stop.cancel());
             }
             if here > wanted {
@@ -536,7 +585,14 @@ impl Crowd {
                 }
                 continue;
             }
-            // Another head count, another measurement.
+            // Another head count, another measurement, once those who came have settled.
+            let came = self.players.len() > here;
+            let settle = if came {
+                self.plan.settle
+            } else {
+                Duration::ZERO
+            };
+            *lock(&self.state.settled) = Instant::now() + settle;
             let here = u32::try_from(self.players.len()).unwrap_or(u32::MAX);
             self.state.players.store(here, Relaxed);
             lock(&self.state.readings).clear();
@@ -590,15 +646,9 @@ impl Crowd {
 
     /// Takes the last players out until `left` are left.
     async fn shrink(&mut self, left: usize) {
-        let leaving = self.players.split_off(left).into_iter().map(|player| {
-            let (shared, host) = (&self.shared, &self.plan.host);
-            async move {
-                player.stop.cancel();
-                let _ = player.walk.await;
-                let who = (player.session, player.account);
-                puppets::unseat(shared, host, who, Some(player.seat)).await;
-            }
-        });
+        let leaving = self.players.split_off(left);
+        leaving.iter().for_each(|player| player.stop.cancel());
+        let leaving = leaving.into_iter().map(|player| player.life);
         join_all(leaving).await;
     }
 
@@ -632,14 +682,17 @@ impl Crowd {
             };
             let (outbox, reader) = host::outbox();
             let (map_outbox, map_reader) = host::map_outbox();
-            let lines = async { Ok::<_, io::Error>((line.open().await?, line.open().await?)) };
+            let (feed, frames) = mpsc::unbounded_channel();
+            let feed = (does != BenchActivity::Roam).then_some(feed);
+            let lines =
+                async { Ok::<_, io::Error>((line.open(feed).await?, line.open(None).await?)) };
             let (game_line, map_line) =
                 (lines.await).map_err(|error| format!("no connection to itself: {error}"))?;
             let spec = PuppetSpec {
                 account,
                 world: Some(plan.world),
                 name: Some(format!("Bench {}", n + 1)),
-                visible: !plan.hidden,
+                visible: !plan.hidden && does != BenchActivity::Roam,
             };
             let seated = puppets::seat(&shared, session, spec, (outbox, Some(map_outbox))).await;
             let seated = seated.map_err(|error| {
@@ -649,10 +702,10 @@ impl Crowd {
             let (world, entity) = (plan.world, EntityId(seated.entity));
             plan.host
                 .post_world(move |_, host| host.draw_distance(world, entity, DRAW_DISTANCE));
-            let body = Body::new(&seated, does, n, plan.ground.clone(), session);
+            let first = seated.direct.clone();
             shared.tracker.spawn(serve_game(
                 game_line,
-                (seated.direct, reader),
+                (first, reader),
                 (Arc::clone(&state), stop.clone()),
             ));
             let deflate = shared.map_deflate;
@@ -661,17 +714,38 @@ impl Crowd {
                 (deflate, map_reader),
                 (Arc::clone(&state), stop.clone()),
             ));
-            let walk = on.spawn(body.live(seated.host, state, stop.clone()));
+            let who = (session, account);
+            let life = if does == BenchActivity::Roam {
+                let rider = Rider::new(&seated, n, plan.ground.clone());
+                on.spawn(rider.live(shared, who, seated, state, stop.clone()))
+            } else {
+                let speed = plan
+                    .host
+                    .call_world(move |_, host| host.foot_speed(session));
+                let fights = does == BenchActivity::Fight;
+                let extra = Extra {
+                    frames,
+                    blocks: plan.blocks.clone(),
+                    speed: speed.await.ok().flatten().unwrap_or(WALK_SPEED),
+                    home: plan.at.or(plan.hunt.filter(|_| fights)),
+                    radius: 48.0,
+                    fights,
+                    told: Box::new(move |at| state.told(entity.0, at)),
+                    stop: stop.clone(),
+                };
+                on.spawn(puppets::live(shared, who, seated, extra))
+            };
             Ok(Player {
-                session,
                 account,
-                seat: seated.seat,
                 stop,
-                walk,
+                life,
             })
         }
     }
 }
+
+/// Where a client's end hands on the messages of each frame.
+type Frames = mpsc::UnboundedSender<Vec<RawMessage>>;
 
 /// What a player's connections are made of.
 struct Line<'a> {
@@ -683,8 +757,8 @@ struct Line<'a> {
 
 impl Line<'_> {
     /// A connection of trvd's to a client's end on loopback, which the crowd's threads read until
-    /// the player leaves.
-    async fn open(&self) -> io::Result<Conn> {
+    /// the player leaves, and hand on to the player at `feed`.
+    async fn open(&self, feed: Option<Frames>) -> io::Result<Conn> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let client = self.on.spawn(TcpStream::connect(listener.local_addr()?));
         let (server, from) = listener.accept().await?;
@@ -702,7 +776,7 @@ impl Line<'_> {
         self.on.spawn(async move {
             tokio::select! {
                 () = stop.cancelled() => {}
-                () = read(client, codec, &state) => {}
+                () = read(client, codec, &state, feed) => {}
             }
         });
         Ok(Conn::new(server, &settings, Role::World, None))
@@ -710,15 +784,22 @@ impl Line<'_> {
 }
 
 /// A client's end: reads and takes apart all it is sent, as a client must.
-async fn read(mut stream: TcpStream, mut codec: FrameCodec, state: &State) {
+async fn read(mut stream: TcpStream, mut codec: FrameCodec, state: &State, feed: Option<Frames>) {
     let mut buffer = BytesMut::with_capacity(64 * 1024);
+    let mut known = HashSet::new();
     while let Ok(read @ 1..) = stream.read_buf(&mut buffer).await {
         state.bytes.fetch_add(read as u64, Relaxed);
         loop {
             match codec.decode(&mut buffer) {
                 Ok(Some(segment)) => {
                     let split = libretrv_codec::split_messages(segment.payload);
-                    state.received(split.filter_map(|split| split.message.ok()));
+                    let messages: Vec<RawMessage> =
+                        split.filter_map(|split| split.message.ok()).collect();
+                    state.received(&mut known, &messages);
+                    if let Some(feed) = &feed {
+                        // Nobody reads it any more once its player left.
+                        let _ = feed.send(messages);
+                    }
                 }
                 Ok(None) => break,
                 Err(error) => {
@@ -787,49 +868,31 @@ impl State {
     }
 }
 
-/// Where a player goes and what it does there.
-struct Body {
-    session: SessionId,
-    entity: u64,
-    /// The ability its swings show, its basic attack.
-    attack: Option<i64>,
-    does: BenchActivity,
+/// A player who rides far out, its own way, for the map it has made and sent.
+struct Rider {
     ground: Option<Arc<AdventureGround>>,
-    /// Where it entered, which it keeps about.
+    /// Where it entered.
     home: [f32; 3],
     at: [f32; 3],
     yaw: f32,
     goal: [f32; 2],
-    /// The steps it stands before it sets off again.
-    rest: u32,
     seed: u64,
 }
 
-impl Body {
-    fn new(
-        seated: &Seated,
-        does: BenchActivity,
-        n: usize,
-        ground: Option<Arc<AdventureGround>>,
-        session: SessionId,
-    ) -> Self {
+impl Rider {
+    fn new(seated: &Seated, n: usize, ground: Option<Arc<AdventureGround>>) -> Self {
         let home = seated.position;
         Self {
-            session,
-            entity: seated.entity,
-            attack: (puppets::basic_attack(&seated.bar)).and_then(|id| i64::try_from(id).ok()),
-            does,
             ground,
             home,
             at: home,
             yaw: 0.0,
             goal: [home[0], home[2]],
-            rest: 1,
             seed: (n as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15),
         }
     }
 
-    /// The next number of its random walk in `[0, 1)`, xorshift64*.
+    /// The next number of its random way in `[0, 1)`, xorshift64*.
     fn unit(&mut self) -> f32 {
         let mut x = self.seed;
         x ^= x >> 12;
@@ -839,203 +902,108 @@ impl Body {
         (x.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 40) as f32 / (1u64 << 24) as f32
     }
 
-    /// Moves it on by a step; its velocity over it, none while it rests.
+    /// Rides on by a step, to another point of its ring once it is at one; its velocity.
     fn step(&mut self) -> [f32; 3] {
-        // How near and how far from home it goes, how fast, and the steps it rests there.
-        let (near, far, speed, rests) = match self.does {
-            BenchActivity::Fight => (0.0, 96.0, WALK_SPEED, 30.0),
-            BenchActivity::Roam => (400.0, 1_500.0, RIDE_SPEED, 1.0),
-            BenchActivity::Walk | BenchActivity::Mix => (0.0, 48.0, WALK_SPEED, 10.0),
-        };
-        if self.rest > 0 {
-            self.rest -= 1;
-            if self.rest == 0 {
-                let angle = self.unit() * std::f32::consts::TAU;
-                // Evenly over the ring's area.
-                let away = (near * near + (far * far - near * near) * self.unit()).sqrt();
-                let [x, _, z] = self.home;
-                self.goal = [x + away * angle.sin(), z + away * angle.cos()];
-                self.yaw = (self.goal[0] - self.at[0]).atan2(self.goal[1] - self.at[2]);
-            }
-            return [0.0; 3];
-        }
         let seconds = STEP.as_secs_f32();
-        let way = [self.goal[0] - self.at[0], self.goal[1] - self.at[2]];
-        let left = way[0].hypot(way[1]);
-        if left <= speed * seconds {
-            self.stand([self.goal[0], self.at[1], self.goal[1]]);
-            self.rest = 1 + (rests * self.unit()) as u32;
-            return [0.0; 3];
+        let way = |to: [f32; 2], at: [f32; 3]| [to[0] - at[0], to[1] - at[2]];
+        if way(self.goal, self.at).map(f32::abs).iter().sum::<f32>() <= RIDE_SPEED * seconds {
+            let angle = self.unit() * std::f32::consts::TAU;
+            // Evenly over the ring's area.
+            let [near, far] = RIDES.map(|reach| reach * reach);
+            let away = (near + (far - near) * self.unit()).sqrt();
+            self.goal = [
+                self.home[0] + away * angle.sin(),
+                self.home[2] + away * angle.cos(),
+            ];
         }
-        let velocity = way.map(|k| k / left * speed);
-        let [x, y, z] = self.at;
-        self.stand([x + velocity[0] * seconds, y, z + velocity[1] * seconds]);
-        [velocity[0], 0.0, velocity[1]]
-    }
-
-    /// Stands at `at`, on the ground there where the world has one.
-    fn stand(&mut self, at: [f32; 3]) {
-        let [x, y, z] = at;
-        let y = self.ground.as_ref().map_or(y, |ground| {
+        let way = way(self.goal, self.at);
+        let left = way[0].hypot(way[1]).max(f32::EPSILON);
+        let [vx, vz] = way.map(|k| k / left * RIDE_SPEED);
+        self.yaw = vx.atan2(vz);
+        let (x, z) = (self.at[0] + vx * seconds, self.at[2] + vz * seconds);
+        let y = self.ground.as_ref().map_or(self.at[1], |ground| {
             let (x, z) = (x.floor() as i32, z.floor() as i32);
             (ground.height(x, z).max(ground.water_top(x, z)) + 1) as f32
         });
         self.at = [x, y, z];
+        [vx, 0.0, vz]
     }
 
-    /// Lives in the world of `host` until `stop`: tells where it is each step, as a client does, and
-    /// the others which way it turns, walks and swings.
-    async fn live(mut self, host: WorldHandle, state: Arc<State>, stop: CancellationToken) {
-        let (gate, session, entity) = (TickGate::default(), self.session, self.entity);
+    /// Rides in its world until `stop`, telling where it is each step as a client does, then leaves.
+    async fn live(
+        mut self,
+        shared: Arc<Shared>,
+        (session, account): (SessionId, AccountId),
+        seated: Seated,
+        state: Arc<State>,
+        stop: CancellationToken,
+    ) {
+        let (gate, entity, host) = (TickGate::default(), seated.entity, seated.host);
         // The crowd's steps spread over the period.
         let first = Instant::now() + STEP.mul_f32(self.unit());
         let mut steps = tokio::time::interval_at(first, STEP);
         steps.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let (mut count, mut walked, mut swinging) = (0_u32, false, false);
-        let waiting = Arc::new(AtomicU32::new(0));
         loop {
             tokio::select! {
                 () = stop.cancelled() => break,
                 _ = steps.tick() => {}
             }
-            count = count.wrapping_add(1);
-            let yaw = self.yaw;
-            let velocity = self.step();
+            let was = self.yaw;
             let update = MovementUpdate {
+                velocity: self.step(),
                 position: self.at,
-                velocity,
                 time: first.elapsed().as_secs_f64(),
                 interval: STEP.as_secs_f32(),
             };
-            state.sent(entity, self.at);
-            match gate.tick(session, &update) {
-                Some(tick) => _ = host.post_tick(tick),
-                None => _ = state.dropped.fetch_add(1, Relaxed),
+            let tick = gate.tick(session, &update);
+            state.told(entity, tick.is_some().then_some(self.at));
+            if let Some(tick) = tick {
+                host.post_tick(tick);
             }
-            let walks = velocity != [0.0; 3];
-            let mut frame = Vec::new();
-            if self.does == BenchActivity::Fight && !walks {
-                if count % SWING_STEPS == 0 {
-                    // Round itself, a swing at a time.
-                    self.yaw = (self.yaw + 0.9) % std::f32::consts::TAU;
-                    let yaw = Some(self.yaw);
-                    post(&host, &state, &waiting, move |store, world| {
-                        let now = std::time::Instant::now();
-                        world.strike(store, session, Strike::Swing { yaw }, None, now);
-                    });
-                }
-                if let Some(attack) = self.attack.filter(|_| !swinging) {
-                    frame.push(protocol::begin_interaction(entity, attack));
-                    swinging = true;
-                }
-            } else if std::mem::take(&mut swinging) {
-                frame.push(protocol::end_interaction(entity));
-            }
-            if self.yaw != yaw {
-                frame.push(protocol::rotation_local(entity, self.yaw));
-            }
-            if walks != walked {
-                walked = walks;
-                let keys = if walks { FORWARD } else { 0 };
-                frame.push(protocol::input_update(entity, keys));
-            }
-            if !frame.is_empty() {
+            if self.yaw != was {
                 let yaw = self.yaw;
-                post(&host, &state, &waiting, move |_, world| {
+                let turn = vec![protocol::rotation_local(entity, yaw)];
+                host.post_world(move |_, world| {
                     world.face(session, yaw);
-                    world.relay(session, vec![(frame, Delivery::Reliable)]);
+                    world.relay(session, vec![(turn, Delivery::Reliable)]);
                 });
             }
-            if self.does == BenchActivity::Fight && count % REVIVE_STEPS == 0 {
-                let back = host.call_world(move |_, world| revived(world, session));
-                if let Ok(Some(at)) = back.await {
-                    self.at = at;
-                    self.rest = 1;
-                }
-            }
         }
-        lock(&state.sends).remove(&entity);
+        puppets::unseat(&shared, &host, (session, account), Some(seated.seat)).await;
     }
-}
-
-/// Has the world do `job` for a player with `waiting` of them before it, or drops it past
-/// [`WAITING`].
-fn post<F>(host: &WorldHandle, state: &State, waiting: &Arc<AtomicU32>, job: F)
-where
-    F: FnOnce(&mut Store, &mut host::WorldHost) + Send + 'static,
-{
-    if waiting.load(Relaxed) >= WAITING {
-        state.dropped.fetch_add(1, Relaxed);
-        return;
-    }
-    waiting.fetch_add(1, Relaxed);
-    let waiting = Arc::clone(waiting);
-    host.post_world(move |store, world| {
-        waiting.fetch_sub(1, Relaxed);
-        job(store, world);
-    });
-}
-
-/// Where `session`'s player stands again when it was dead and may be back; `None` for one alive.
-fn revived(world: &mut host::WorldHost, session: SessionId) -> Option<[f32; 3]> {
-    let health = |world: &host::WorldHost| world.registry().player_health(session);
-    if health(world)?.now > 0.0 {
-        return None;
-    }
-    world.respawn(session);
-    if health(world)?.now <= 0.0 {
-        return None;
-    }
-    let registry = world.registry();
-    let at = registry
-        .instance(registry.world_of(session)?)?
-        .player(session)?
-        .position;
-    Some([at.x, at.y, at.z])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn body(does: BenchActivity, n: usize) -> Body {
-        let home = [100.0, 41.0, -50.0];
-        Body {
-            session: SessionId(1),
-            entity: 1,
-            attack: None,
-            does,
-            ground: None,
-            home,
-            at: home,
-            yaw: 0.0,
-            goal: [home[0], home[2]],
-            rest: 1,
-            seed: n as u64 + 1,
-        }
-    }
-
-    /// Each keeps to its ring about home, never faster than it goes, and moves most of the time.
+    /// Each rides at its speed within the ring it goes to, never resting.
     #[test]
-    fn bodies_keep_to_their_rings() {
-        for (does, far, speed) in [
-            (BenchActivity::Walk, 48.0, WALK_SPEED),
-            (BenchActivity::Fight, 96.0, WALK_SPEED),
-            (BenchActivity::Roam, 1_500.0, RIDE_SPEED),
-        ] {
-            for n in 0..8 {
-                let (mut body, mut moved) = (body(does, n), 0);
-                for _ in 0..3_000 {
-                    let was = body.at;
-                    let velocity = body.step();
-                    moved += u32::from(velocity != [0.0; 3]);
-                    let went = (body.at[0] - was[0]).hypot(body.at[2] - was[2]);
-                    assert!(went <= speed * STEP.as_secs_f32() + 0.01, "{does} {went}");
-                    let away = (body.at[0] - body.home[0]).hypot(body.at[2] - body.home[2]);
-                    assert!(away <= far + 0.01, "{does} {away}");
-                }
-                assert!(moved > 1_000, "{does} {moved}");
+    fn riders_keep_to_their_ring() {
+        for n in 0..8 {
+            let home = [100.0, 41.0, -50.0];
+            let mut rider = Rider {
+                ground: None,
+                home,
+                at: home,
+                yaw: 0.0,
+                goal: [home[0], home[2]],
+                seed: n + 1,
+            };
+            let mut out = 0.0_f32;
+            for _ in 0..3_000 {
+                let was = rider.at;
+                rider.step();
+                let went = (rider.at[0] - was[0]).hypot(rider.at[2] - was[2]);
+                assert!(
+                    (went - RIDE_SPEED * STEP.as_secs_f32()).abs() < 0.01,
+                    "{went}"
+                );
+                let away = (rider.at[0] - home[0]).hypot(rider.at[2] - home[2]);
+                assert!(away <= RIDES[1] + RIDE_SPEED, "{away}");
+                out = out.max(away);
             }
+            assert!(out > RIDES[0], "{out}");
         }
     }
 
@@ -1072,8 +1040,9 @@ mod tests {
             BenchVerdict::Strained
         );
         assert_eq!(of(|w| w.late_percent = 6.0), BenchVerdict::Overloaded);
+        assert_eq!(of(|w| w.relay_p99_ms = Some(300.0)), BenchVerdict::Strained);
         assert_eq!(
-            of(|w| w.relay_p99_ms = Some(300.0)),
+            of(|w| w.relay_p50_ms = Some(300.0)),
             BenchVerdict::Overloaded
         );
         assert_eq!(of(|w| w.dropped = 1), BenchVerdict::Overloaded);

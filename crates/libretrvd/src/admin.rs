@@ -3238,6 +3238,7 @@ impl Backend {
             activity: params.activity,
             hidden: params.hidden,
             minutes: params.minutes,
+            at: None,
         };
         let status = self.shared.bench.set(&self.shared, ask).await;
         let status = status.map_err(AdminError::invalid_state)?;

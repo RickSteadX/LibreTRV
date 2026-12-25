@@ -648,8 +648,8 @@ pub(crate) async fn run_line(shared: &Arc<Shared>, account: AccountId, line: &st
     reply.text
 }
 
-/// `!bench`: a load test of the admin's world ([`crate::world::bench`]), or of the one it runs in
-/// already.
+/// `!bench`: a load test of the admin's world ([`crate::world::bench`]), its players gathered about
+/// the admin, or of the world it runs in already.
 async fn bench(
     shared: &Arc<Shared>,
     account: AccountId,
@@ -662,6 +662,8 @@ async fn bench(
     let running = shared.bench.show(None).await.world.is_some();
     let here = shared.worlds.of_account(account);
     let world = here.map(|(_, instance)| instance.world.id);
+    let found = (shared.host_of(account)).call_world(move |_, world| world.whereabouts(account));
+    let at = found.await.ok().flatten().map(|found| found.position);
     if world.is_none() && !running && players > 0 {
         return Reply::new("not in a world", NOT_IN_WORLD);
     }
@@ -669,6 +671,7 @@ async fn bench(
         players,
         world: world.filter(|_| !running),
         activity,
+        at: at.map(|at| [at.x, at.y, at.z]),
         ..Default::default()
     };
     match shared.bench.set(shared, ask).await {
@@ -682,16 +685,22 @@ fn bench_text(status: &BenchStatus) -> String {
     let Some(world) = &status.world_name else {
         return "No load test runs.".to_owned();
     };
-    let mut text = format!(
-        "Load test in {world}: {} of {} players ({}).",
-        status.players, status.wanted, status.activity
-    );
+    let (players, does) = (status.players, status.activity);
+    let mut text = if status.wanted == 0 {
+        format!("The load test in {world} is over, last with {players} players ({does}).")
+    } else {
+        let wanted = status.wanted;
+        format!("Load test in {world}: {players} of {wanted} players ({does}).")
+    };
+    if status.wanted > 0 && status.window.is_none() {
+        text += " They settle in first; type !bench again some 15 s after the last came.";
+    }
     if let Some(trouble) = &status.trouble {
         text += &format!(" No more can enter: {trouble}.");
     }
     if let Some(window) = &status.window {
         text += &format!(
-            " {}: trvd {:.0} % of a core, the world's thread {:.0} %, thinks {:.1} ms, late {:.1} %, \
+            " It bore them {}: trvd {:.0} % of a core, the world's thread {:.0} %, thinks {:.1} ms, late {:.1} %, \
              moves seen after {:.0} ms, {} mobs awake.",
             window.verdict,
             window.cpu_percent,

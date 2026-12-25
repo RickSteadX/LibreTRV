@@ -1365,6 +1365,13 @@ impl Instance {
         )
     }
 
+    /// The blocks its map columns are made of ([`crate::motion::MadeBlocks`]); `None` for a world of
+    /// other terrain.
+    pub fn made_blocks(&self) -> Option<crate::motion::MadeBlocks> {
+        let columns = self.generator.columns()?;
+        Some(crate::motion::MadeBlocks(columns.clone()))
+    }
+
     /// Returns the map column at `origin` (a multiple of 16 on both axes) as the client is sent it
     /// now ([`ColumnTerrain::encode_column`]). The world's edits, cornerstones and server changes
     /// are baked in ([`Instance::cell_at`], [`Instance::body_at`]), and a plot's id is set to its

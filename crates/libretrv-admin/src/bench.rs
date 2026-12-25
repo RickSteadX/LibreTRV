@@ -150,7 +150,7 @@ impl fmt::Display for BenchVerdict {
 /// What the test's world and trvd did over some seconds with the same players in it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BenchWindow {
-    /// The seconds measured: fewer than asked for right after the head count changed.
+    /// The seconds measured: fewer than asked for right after the players settled.
     pub seconds: f64,
     /// What the numbers below say of it.
     pub verdict: BenchVerdict,
@@ -202,8 +202,11 @@ pub struct BenchStatus {
     pub wanted: u32,
     /// Seconds until it stops by itself.
     pub seconds_left: u64,
+    /// Seconds until the players that came have settled and are measured; 0 once they are.
+    #[serde(default)]
+    pub settling: u64,
     /// Why it has fewer players than asked for, when it gave up on more.
     pub trouble: Option<String>,
-    /// What it measured last; `None` in the first seconds after the head count changed.
+    /// What it measured last; `None` until the players settled.
     pub window: Option<BenchWindow>,
 }

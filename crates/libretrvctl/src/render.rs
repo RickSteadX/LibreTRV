@@ -1461,6 +1461,9 @@ pub(crate) fn bench(out: &mut dyn Write, bench: &BenchStatus) -> io::Result<()> 
         writeln!(out, "no more can enter: {}", clean(trouble))?;
     }
     if bench.window.is_none() {
+        if bench.wanted > 0 {
+            writeln!(out, "nothing measured yet: the players settle in first")?;
+        }
         return Ok(());
     }
     bench_header(out)?;

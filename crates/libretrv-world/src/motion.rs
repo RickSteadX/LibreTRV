@@ -508,6 +508,17 @@ impl Terrain for Blocks<'_> {
     }
 }
 
+/// The blocks a world's map columns are made of, whatever was built, broken or flowed since: for
+/// bodies moved off the world's own thread ([`crate::Instance::made_blocks`]).
+#[derive(Clone)]
+pub struct MadeBlocks(pub(crate) ColumnTerrain);
+
+impl Terrain for MadeBlocks {
+    fn solid(&self, [x, y, z]: [i32; 3]) -> bool {
+        y < 0 || (self.0.class_at(BlockPos::new(x, y, z))).is_some_and(CellClass::collides)
+    }
+}
+
 /// [`Blocks::class_reader`]'s reader.
 pub struct ClassReader<'b, 'a> {
     blocks: &'b Blocks<'a>,

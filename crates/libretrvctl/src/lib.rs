@@ -340,8 +340,6 @@ where
 
 /// How often `bench run` looks how many players are in.
 const BENCH_POLL: Duration = Duration::from_millis(500);
-/// How long a step's players are in before they are measured: their entry's map is loaded then.
-const BENCH_SETTLE: Duration = Duration::from_secs(12);
 /// The longest it waits for a step's players to be in: a world past its limit takes them ever
 /// slower.
 const BENCH_ENTER: Duration = Duration::from_secs(60);
@@ -396,6 +394,21 @@ async fn bench_status(
     serde_json::from_value(value).map_err(|error| Failure::Output(error.into()))
 }
 
+/// The test once it measured `hold` seconds of the players it has, or as far as it got when a world
+/// past its limit takes longer than [`BENCH_ENTER`] over it.
+async fn bench_measured(client: &mut AdminClient, hold: u32) -> Result<BenchStatus, Failure> {
+    let over = Instant::now() + BENCH_ENTER + Duration::from_secs(u64::from(hold));
+    loop {
+        let now = bench_status(client, Some(hold)).await?;
+        let seconds = now.window.as_ref().map_or(0.0, |window| window.seconds);
+        // The readings are a second apart, give or take.
+        if seconds > f64::from(hold) - 0.5 || Instant::now() >= over {
+            return Ok(now);
+        }
+        tokio::time::sleep(BENCH_POLL).await;
+    }
+}
+
 /// The test once it has `players`, no more can enter, or [`BENCH_ENTER`] is over.
 async fn bench_entered(client: &mut AdminClient, players: u32) -> Result<BenchStatus, Failure> {
     let over = Instant::now() + BENCH_ENTER;
@@ -444,8 +457,7 @@ where
             call(client, &Request::BenchSet(set)).await?;
             bench_entered(client, got.max(1)).await?;
         }
-        tokio::time::sleep(BENCH_SETTLE + Duration::from_secs(u64::from(hold))).await;
-        let done = bench_status(client, Some(hold)).await?;
+        let done = bench_measured(client, hold).await?;
         if !json {
             render::bench_row(&mut io.out, &done)?;
             io.out.flush()?;
