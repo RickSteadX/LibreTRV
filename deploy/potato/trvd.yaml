@@ -2,9 +2,10 @@
 # or an old dual-core laptop behind café wifi, reached through a WireGuard tunnel to a VPS. Only the
 # keys a potato sets differently are explained here; deploy/trvd.example.yaml explains every key.
 #
-# 10.66.0.2 is the potato's tunnel address (deploy/potato/wg0.conf) and 203.0.113.7 stands for
-# the VPS's public IPv4: put in yours, install it as /etc/trvd/trvd.yaml (root:trvd 0640) and run
-#   sudo trvd check-config --config /etc/trvd/trvd.yaml
+# 10.66.0.2 is the potato's tunnel address, 10.66.0.1 the VPS's (deploy/potato/wg0.conf), and
+# 203.0.113.7 stands for the VPS's public IPv4: put in yours, install it as /etc/trvd/trvd.yaml
+# (root:trvd 0640), make the login's keys (deploy/system-service.md, section 5) and run
+#   sudo /usr/local/bin/trvd check-config --config /etc/trvd/trvd.yaml
 # check-config warns that public_world_address is not listened on: expected, the VPS forwards it.
 #
 # Nothing here trades game behaviour for savings: the stream radius, the mob caps and the frame
@@ -24,6 +25,9 @@ listen:
     - 10.66.0.2:6560
   world:
     - 10.66.0.2
+  # The login endpoint, plain HTTP inside the tunnel: Caddy on the VPS puts HTTPS in front of it.
+  auth:
+    - 10.66.0.2:8791
 
 world:
   port_base: 37001
@@ -32,9 +36,12 @@ world:
   # keeps the operator's traffic off the café link).
   public_world_address: 203.0.113.7
   content: install
-  entry_content: /var/lib/trvd/hub.world-shared.jsonl
+  # The hub is built from the dungeon archive, the Shadow Tower from its dungeon folder; with a
+  # captured hub, entry_content names its entry.
+  dungeon_archive: /var/lib/trvd/dungeon-archive/v2.06/blueprints/poi
+  dungeons: /var/lib/trvd/dungeon-archive/v2.06/blueprints/poi/dungeon
+  # entry_content: /var/lib/trvd/hub.world-shared.jsonl
   # base_stats: /var/lib/trvd/hub-world.base-stats.jsonl
-  # dungeon_archive: /var/lib/trvd/dungeon-archive/v2.06/blueprints/poi
   map_stream: true
   map_stream_radius: 192
   # Map-data frames after the entry go compressed (on by default; kept here so it stays on).
@@ -64,7 +71,7 @@ admin:
 
 access:
   # Players keep their own addresses through the VPS (DNAT without SNAT), so these are the
-  # internet's; accounts stay allow-listed (trvctl account allow).
+  # internet's; a sign-up needs an invite code (auth.signup).
   allowed_cidrs:
     - 0.0.0.0/0
     - 127.0.0.0/8
@@ -108,3 +115,14 @@ network:
   # budget:
   #   mb: 5120
   #   period: month    # or day (UTC)
+
+auth:
+  mode: libre
+  signup: invite
+  secrets_dir: /etc/trvd/auth
+  # The VPS's address, where Caddy serves the players' login window.
+  public_url: https://203.0.113.7
+  # The VPS's tunnel address: Caddy names the player's own address in X-Forwarded-For.
+  trusted_proxies:
+    - 10.66.0.1/32
+  key_exchange: require

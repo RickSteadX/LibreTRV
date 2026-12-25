@@ -124,13 +124,26 @@ async fn login_states_in_order() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn armed_reimport_needs_relay() {
-    let harness = Harness::start().await;
     let glyph = 900_000_000_000_102;
-    let account = harness.allow_and_skip(glyph, "Armed").await;
+    let prepare = move |store: &mut libretrv_store::Store| {
+        let admin = libretrv_store::Actor::Admin { uid: 0, pid: 1 };
+        let account = (store
+            .accounts()
+            .allow(admin, &glyph.to_string(), Some("Armed")))
+        .unwrap();
+        store.import().skip(admin, account.id).unwrap();
+        store.import().arm(admin, account.id).unwrap();
+    };
+    let harness = Harness::start_with(Options {
+        prepare: Some(Box::new(prepare)),
+        ..Options::default()
+    })
+    .await;
     let mut admin = harness.admin().await;
+    let account = AccountRef::Name(DisplayName::new("Armed").unwrap());
     let status: ImportStatus = admin
-        .call_as(&Request::ImportArm(AccountParams {
-            account: AccountRef::Id(libretrv_admin::AccountId(account)),
+        .call_as(&Request::ImportStatus(AccountParams {
+            account: account.clone(),
         }))
         .await
         .unwrap();
@@ -140,9 +153,7 @@ async fn armed_reimport_needs_relay() {
         .err()
         .expect("an armed account is refused");
     let _: ImportStatus = admin
-        .call_as(&Request::ImportCancel(AccountParams {
-            account: AccountRef::Id(libretrv_admin::AccountId(account)),
-        }))
+        .call_as(&Request::ImportCancel(AccountParams { account }))
         .await
         .unwrap();
     assert!(as_login(&harness, glyph, EMAIL).await.is_ok());

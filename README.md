@@ -12,7 +12,8 @@ owners.
 trvd accepts client builds 103-455 to 103-475, with one profile per build in `protocol/profiles/`. It serves
 the hub, adventure worlds of every tier, the Sky Realm, dungeons, the Shadow Tower, the Delves, the Geode hub and
 caves, the Shores of the Everdark, the Drowned World and the Cursed Skylands.
-[deploy/trvd.example.yaml](deploy/trvd.example.yaml) lists which of them are on by default.
+[deploy/trvd.example.yaml](deploy/trvd.example.yaml) lists which of them are on by default. The Geode hub, which
+leads to the caves, needs an entry file of your own ([deploy/INSTALL.md](deploy/INSTALL.md#what-the-steps-do)).
 
 ## Programs
 
@@ -27,11 +28,12 @@ generator, content loaders, the world simulation, SQLite storage and the headles
 
 ## Install
 
-You need git and a recent Rust ([rustup.rs](https://rustup.rs)); there are no prebuilt binaries.
+You need git, a recent Rust ([rustup.rs](https://rustup.rs)), your own game install and the dungeon archive, the
+GitHub repository `trove-dungeon-archive` (its zip will do). There are no prebuilt binaries.
 
 ```sh
 git clone https://github.com/RickSteadX/LibreTRV.git LibreTRV && cd LibreTRV
-./libretrv import <game install> <dungeon archive> <dungeons folder> <content folder>
+./libretrv import <game install> <dungeon archive>
 ./libretrv run
 ```
 
@@ -46,14 +48,16 @@ hand as a hardened systemd service instead.
 [deploy/trvd.example.yaml](deploy/trvd.example.yaml). At least set:
 
 - `install.path`: the game's `Games/Trove/Live` directory
-- `listen`: the AuthServer and world addresses
-- `world.public_world_address`
+- `listen`: the AuthServer, world and login addresses
+- `world.public_world_address` and `auth.public_url`: the addresses players reach the worlds and the login at
+- `access.allowed_cidrs`: the networks players come from
 - `world.dungeon_archive`, which trvd builds the hub from, or `world.entry_content`, a captured hub entry
+- `world.dungeons`: the archive's `dungeon` folder, for the Shadow Tower
 
 Check a configuration without starting the server:
 
 ```sh
-trvd check-config --config /etc/trvd/trvd.yaml
+sudo /usr/local/bin/trvd check-config --config /etc/trvd/trvd.yaml
 ```
 
 Logging follows `RUST_LOG`, for example `RUST_LOG=info,libretrvd::auth=debug`.

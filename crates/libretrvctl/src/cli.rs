@@ -1619,23 +1619,23 @@ pub enum ImportCommand {
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
     },
-    /// Re-import on the account's next login: it is relayed to the official servers and its
-    /// profile lands in staging only.
+    /// Re-import on the account's next login through the import relay. trvd refuses it: this build
+    /// has no relay.
     Arm {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
     },
-    /// Disarm a re-import, or discard staged rows (getting them back takes another relayed
-    /// login on the official servers).
+    /// Disarm a re-import, which refuses the account's logins in this build, or discard staged
+    /// rows. They do not come back: this build has no import relay.
     Cancel {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
     },
-    /// Skip an account's first-entrance import: mark it imported with an empty profile, so its
-    /// next login is local. For test accounts, or to reach the local hub before the import relay
-    /// exists; a real import can follow with `import arm` and `import apply`. Requires --yes.
+    /// Skip an account's first-entrance import: mark it imported with an empty profile, so that it
+    /// can log in. Needed once for an account `account allow` made; an account made by a sign-up
+    /// never needs it. Requires --yes.
     Skip {
         /// Local account id, or else its display name (import state `never`).
         #[arg(value_parser = quiet::<AccountRef>())]
@@ -1644,7 +1644,8 @@ pub enum ImportCommand {
         #[arg(long, short = 'y')]
         yes: bool,
     },
-    /// Apply staged rows to the account. Shows a dry run first and asks for confirmation.
+    /// Apply the rows an earlier import staged to the account (this build stages none). Shows a
+    /// dry run first and asks for confirmation.
     Apply {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]

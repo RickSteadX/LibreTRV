@@ -1,8 +1,9 @@
 # trvd.service: the TRV private server.
 #
 # Template: replace @INSTALL@ with the absolute path of the game install (its Games/Trove/Live
-# directory) and install the result, e.g.
-#   sed 's|@INSTALL@|/home/you/.local/share/Steam/steamapps/common/Trove/Games/Trove/Live|' \
+# directory) and @LAN_CIDR@ with the network players come from, and install the result, e.g.
+#   sed -e 's|@INSTALL@|/home/you/.local/share/Steam/steamapps/common/Trove/Games/Trove/Live|' \
+#       -e 's|@LAN_CIDR@|192.168.1.0/24|' \
 #       deploy/trvd.service | sudo tee /etc/systemd/system/trvd.service >/dev/null
 # Full procedure: deploy/system-service.md.
 
@@ -82,7 +83,7 @@ SystemCallErrorNumber=EPERM
 
 # Network policy (cgroup BPF, both directions): loopback and the LAN only. Add the WireGuard
 # subnet with a drop-in (deploy/system-service.md).
-IPAddressAllow=127.0.0.0/8 10.0.1.0/24
+IPAddressAllow=127.0.0.0/8 @LAN_CIDR@
 IPAddressDeny=any
 
 [Install]

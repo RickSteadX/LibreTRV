@@ -13,7 +13,8 @@ set -euo pipefail
 umask 077
 
 REPO=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
-DATA=${LIBRETRV_DATA:-$REPO/server}
+DATA=$REPO/server
+[[ -z ${LIBRETRV_DATA-} ]] || DATA=$(readlink -m -- "$LIBRETRV_DATA")
 TARGET=$(readlink -m -- "${CARGO_TARGET_DIR:-$REPO/target}")
 TRVD=$TARGET/release/trvd
 TRVCTL=$TARGET/release/trvctl
@@ -33,8 +34,9 @@ usage() {
 usage: ./libretrv [--data DIR] COMMAND ...
 
   import PATH...    bring in the game install (or a `trvd content-pack`), the dungeon archive,
-                    the dungeons folder, lairs, props, the starter hut and the hub's content
-                    files; folders and zips, detected by what they hold. Safe to run again.
+                    a dungeons folder to use instead of the archive's, lairs, props, the starter
+                    hut and the hub's content files; folders and zips, detected by what they
+                    hold. Safe to run again.
                       --copy   copy the game install instead of linking it
                       --link   link every folder instead of copying it
   run               build trvd and trvctl (release), write server/trvd.yaml on the first run,
@@ -225,7 +227,13 @@ scan_file() {
 }
 
 scan_dir() {
-	local d=$1 depth=$2 key e
+	local d=$1 depth=$2 key e own
+	# The server's own imports, met in a wider folder: linking one to itself would lose it.
+	own=$(readlink -m -- "$DATA/content")
+	if [[ $d == "$own" || $d == "$own"/* ]]; then
+		SKIPPED+=("$d: this server's own imports")
+		return
+	fi
 	if is_install "$d"; then
 		cand install "$(sed -n '/^version /{s///p;q}' "$d/manifest.txt")" "$d"
 		return
@@ -407,7 +415,7 @@ cmd_import() {
 	((!many)) || say "  (the newest of a kind is used: import one file or folder alone to choose another)"
 
 	if ready; then
-		say "ready: ./libretrv run"
+		say "ready: $(self_cmd) run"
 		[[ -n $(state_get entry) ]] || say "  (no hub entry: trvd builds the hub from the dungeon archive)"
 	else
 		[[ -n $(state_get install) ]] || say "still needed: the game install (its Games/Trove/Live folder) or a trvd content-pack"
@@ -600,13 +608,26 @@ EOF
 	printf '  map_stream: true\n'
 	[[ -z $mc ]] || printf '  map_columns: %s\n' "$(yq "$mc")"
 	opt base_stats base_stats
-	cat <<EOF
+	if [[ -e $(state_path dungeon_archive) ]]; then
+		cat <<EOF
   # New accounts begin in the tutorial and pick their starter class there.
   tutorial: true
 EOF
+	else
+		GEN_NOTES+=("no dungeon archive imported: the tutorial needs it, so new accounts start in the hub")
+		cat <<EOF
+  # The tutorial for new accounts needs the dungeon archive, which is not imported.
+  tutorial: false
+EOF
+	fi
 	opt starter_cornerstone starter_cornerstone
 	opt dungeon_archive dungeon_archive
 	opt dungeons dungeons
+	# Without a dungeons folder of the owner's, the archive's: the Shadow Tower stands on its kits.
+	path=$(state_path dungeon_archive)
+	if [[ -n $path && ! -e $(state_path dungeons) ]] && is_dungeons "$path/dungeon"; then
+		printf '  dungeons: %s\n' "$(yq "$path/dungeon")"
+	fi
 	opt lairs lairs
 	opt props props
 	if [[ -n $(state_get geode_entry) && -e $(state_path geode_entry) ]]; then
@@ -690,6 +711,15 @@ write_config() {
 	fi
 }
 
+# The service can start before the network at boot, when this machine's address is not known yet:
+# trvd.yaml written then would drop the address and trvd would serve this machine alone. systemd,
+# which gives the unit NOTIFY_SOCKET, tries again until there is one.
+network_check() {
+	[[ -n ${NOTIFY_SOCKET-} && -f $GEN && -z $(state_get listen) && -z $(primary_addr) ]] || return 0
+	! grep -E '^    - [0-9.]+:6560$' -- "$GEN" | grep -vE " (127\.[0-9.]+|${TUN_HOME//./\\.}):" >/dev/null ||
+		die "no network address yet, trying again in 10 s ($(self_cmd) run --listen 127.0.0.1 serves this machine alone)"
+}
+
 # A configuration that listens on the tunnel's address needs the tunnel up before trvd binds it.
 tunnel_check() {
 	grep -E "(^|[^0-9.])${TUN_HOME//./\\.}([^0-9]|$)" -- "$CONFIG" >/dev/null || return 0
@@ -766,6 +796,7 @@ cmd_run() {
 	fi
 	((nobuild)) || build
 	[[ -x $TRVD && -x $TRVCTL ]] || die "trvd and trvctl are not built: $self build"
+	network_check
 	write_config
 	tunnel_check
 	mkdir -p -- "$DATA/auth" "$DATA/secrets"
@@ -854,7 +885,6 @@ cmd_service() {
 [Unit]
 Description=LibreTRV server (trvd)
 Documentation=file://$REPO/deploy/INSTALL.md
-After=network-online.target
 
 [Service]
 Type=notify
@@ -923,6 +953,10 @@ EOF
 {
 	# A client sends no server name to an IP address: answer it with this site's certificate.
 	default_sni $addr
+	# No HTTP/3, so that the tunnel can use UDP 443 where a network blocks 51820.
+	servers {
+		protocols h1 h2
+	}
 }
 
 https://$addr {
@@ -934,6 +968,12 @@ https://$addr {
 EOF
 	else
 		cat <<EOF
+{
+	# No HTTP/3, so that the tunnel can use UDP 443 where a network blocks 51820.
+	servers {
+		protocols h1 h2
+	}
+}
 
 $addr {
 	# The certificate comes from Let's Encrypt: $addr must point at this server, and TCP 80 and

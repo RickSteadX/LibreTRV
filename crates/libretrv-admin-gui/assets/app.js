@@ -452,7 +452,7 @@ const TABS = {
     card({ title: 'Pending logins', method: 'account.pending' }),
     card({ title: 'Allow pending', method: 'account.allow_pending', fields: [
       { name: 'token', label: 'pending token' }, { name: 'display_name', label: 'name', optional: true }] }),
-    card({ title: 'Import: arm', method: 'import.arm', fields: [account()] }),
+    card({ title: 'Import: arm', method: 'import.arm', fields: [account()], note: 'Refused: this build has no import relay.' }),
     card({ title: 'Import: cancel', method: 'import.cancel', fields: [account()] }),
     card({ title: 'Import: apply', method: 'import.apply', fields: [account(),
       { name: 'mode', type: 'select', options: 'merge_modes' },

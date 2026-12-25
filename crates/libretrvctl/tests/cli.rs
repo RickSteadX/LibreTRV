@@ -782,7 +782,6 @@ async fn import_skip_needs_yes() {
     let refused = h.run(&["import", "skip", "5"]).await;
     assert_eq!(refused.code, EXIT_USAGE);
     assert!(refused.err.contains("--yes"), "{}", refused.err);
-    assert!(refused.err.contains("import arm"), "{}", refused.err);
     assert!(h.seen().is_empty(), "nothing may be sent without --yes");
 
     let skipped = h.run(&["import", "skip", "#5", "-y"]).await;

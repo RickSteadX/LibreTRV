@@ -1678,17 +1678,11 @@ impl Backend {
                 let id = self.account_id(params.account).await?;
                 to_result(&self.store(move |store| status_of(store, id)).await?)
             }
-            Request::ImportArm(params) => {
-                let id = self.account_id(params.account).await?;
-                let status = self
-                    .store(move |store| {
-                        ensure_allowed(store, id)?;
-                        store.import().arm(actor, id)?;
-                        status_of(store, id)
-                    })
-                    .await?;
-                to_result(&status)
-            }
+            // An armed account's next login goes through the relay, so without one every login of
+            // it would be refused.
+            Request::ImportArm(_) => Err(AdminError::invalid_state(
+                "this build has no import relay to import the profile again with",
+            )),
             Request::ImportCancel(params) => {
                 let id = self.account_id(params.account).await?;
                 let status = self

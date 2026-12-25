@@ -148,14 +148,14 @@ test_static() {
 		'RuntimeDirectoryMode=0750' 'ExecStart=/usr/local/bin/trvd --config /etc/trvd/trvd.yaml' \
 		'NoNewPrivileges=yes' 'PrivateTmp=yes' 'CapabilityBoundingSet=' 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK' \
 		'SystemCallFilter=@system-service' 'ProtectSystem=strict' 'ProtectHome=tmpfs' 'BindReadOnlyPaths=@INSTALL@' \
-		'IPAddressAllow=127.0.0.0/8 10.0.1.0/24' 'IPAddressDeny=any' 'SupplementaryGroups=trvd-admin' \
+		'IPAddressAllow=127.0.0.0/8 @LAN_CIDR@' 'IPAddressDeny=any' 'SupplementaryGroups=trvd-admin' \
 		'LimitNOFILE=65536'; do
 		check "trvd.service has '$line'" grep -qxF -- "$line" "$unit"
 	done
 	check "trvd.service leaves ProtectProc/PrivateUsers unset (admin group check reads /proc)" \
 		bash -c "! grep -qE '^(ProtectProc|PrivateUsers|PrivatePIDs)=' '$unit'"
 	if have systemd-analyze; then
-		sed -e "s|@INSTALL@|$INST|" -e 's|^ExecStart=.*|ExecStart=/usr/bin/true|' "$unit" >"$T/trvd.service"
+		sed -e "s|@INSTALL@|$INST|" -e 's|@LAN_CIDR@|10.0.1.0/24|' -e 's|^ExecStart=.*|ExecStart=/usr/bin/true|' "$unit" >"$T/trvd.service"
 		run systemd-analyze verify "$T/trvd.service"
 		if ((RC == 0)) && [[ -z $OUT ]]; then ok "systemd-analyze verify (rendered unit)"; else bad "systemd-analyze verify (rendered unit)" "$OUT"; fi
 		# The potato's drop-in on the same unit, with a stand-in for the tunnel's unit it binds to.
@@ -181,6 +181,7 @@ test_static() {
 			"$REPO/deploy/tmpfiles.d/trvd.conf" >"$T/tmpfiles.conf"
 		run systemd-tmpfiles --create "$T/tmpfiles.conf"
 		check "tmpfiles.d/trvd.conf creates /var/lib/trvd as 0750" test "$(stat -c %a "$T/root/var/lib/trvd" 2>/dev/null)" == 750
+		check "and the login keys' folder as 0700" test "$(stat -c %a "$T/root/etc/trvd/auth" 2>/dev/null)" == 700
 	else
 		skip "systemd-tmpfiles checks (not installed)"
 	fi
@@ -225,6 +226,7 @@ assert d["admin"]["socket"] == "/run/trvd/admin.sock" and d["admin"]["group"] ==
 assert "127.0.0.0/8" in d["access"]["allowed_cidrs"]
 assert d["world"]["public_world_address"] and d["install"]["path"] and d["protocol"]["profiles_dir"]
 assert d["logging"]["level"] == "info"
+assert d["auth"]["secrets_dir"] == "/etc/trvd/auth", "tmpfiles.d makes another folder"
 w = d["world"]
 assert "port_count" not in w, "world.port_count is no longer used"
 first = sys.argv[2].split(",")[1].split("-")[0]
@@ -521,6 +523,11 @@ test_libretrv_import() {
 		"$REPO/libretrv" --data "$srv" import "$src/steam/Trove" "$c" "$src/dungeons" "$src/lairs" "$src/props" "$src/archive.zip"
 	check "a second import records the same" test "$(cat "$srv/libretrv.state")" == "$state1"
 	expect_rc 1 "libretrv import refuses a missing path" "$REPO/libretrv" --data "$srv" import "$src/nothing-here"
+	run "$REPO/libretrv" --data "$T/csrv/server" import --copy "$game"
+	run "$REPO/libretrv" --data "$T/csrv/server" import --link "$T/csrv"
+	check "import of a folder holding the server keeps the copied install (exit $RC)" \
+		test -f "$T/csrv/server/content/install/Trove_x64.exe" -a ! -L "$T/csrv/server/content/install"
+	expect_out "skipped .*content: this server's own imports" "and says it is the server's own"
 	if have git && git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
 		check "git ignores the default server folder" git -C "$REPO" check-ignore -q server/trvd.yaml
 	else
@@ -613,6 +620,7 @@ assert w["map_columns"].endswith("/new.map-columns.jsonl")
 assert w["starter_cornerstone"].endswith("/starter-hut.cornerstone.jsonl")
 assert w["geode_hub"]["map_columns"].endswith("/g.map-columns.jsonl")
 assert w["dungeon_archive"] == srv + "/content/dungeon_archive"
+assert w["dungeons"] == srv + "/content/dungeons"
 assert (a["mode"], a["signup"], a["key_exchange"]) == ("libre", "invite", "require")
 assert a["public_url"] == "http://10.0.1.12:8791" and a["trusted_proxies"] == []
 assert adm["socket"] == srv + "/admin.sock" and adm["group"] is None and adm["chat_accounts"] == [1]
@@ -627,6 +635,11 @@ assert "0.0.0.0/0" not in d["access"]["allowed_cidrs"]
 	lrun run --no-build
 	check "a second run keeps trvd.yaml and the keys (exit $RC)" \
 		test "$(cat "$srv/trvd.yaml"):$(grep -c 'auth init' "$FAKE_LOG")" == "$before:1"
+	# shellcheck disable=SC2016 # expanded by the inner bash
+	run env PATH="$fb:$PATH" CARGO_TARGET_DIR="$T/ltarget" LIBRETRV_DATA=lsrv \
+		bash -c 'cd "$1" && "$2/libretrv" run --no-build' _ "$T" "$REPO"
+	check "a relative LIBRETRV_DATA is the same server (exit $RC)" \
+		test "$(tail -n 1 <<<"$OUT"):$(cat "$srv/trvd.yaml")" == "fake trvd serving $srv/trvd.yaml:$before"
 	lrun run --no-build --public trv.example.org
 	check "--public rewrites an unedited trvd.yaml for HTTPS and every source" \
 		bash -c "grep -qx '  public_url: https://trv.example.org' '$srv/trvd.yaml' && grep -qx '    - 0.0.0.0/0' '$srv/trvd.yaml' && grep -qx '  public_world_address: trv.example.org' '$srv/trvd.yaml'"
@@ -749,17 +762,19 @@ EOF
 # trvd builds from the archive: hub: archive, no entry_content or map_columns. A hub entry
 # imported later takes over in the unedited trvd.yaml.
 test_libretrv_archive_hub() {
-	local src=$T/asrc srv=$T/asrv game arch
+	local src=$T/asrc srv=$T/asrv game arch before
 	printf '\n## libretrv with no hub entry\n'
 	arun() { run env PATH="$T/lbin:$PATH" CARGO_TARGET_DIR="$T/ltarget" "$REPO/libretrv" --data "$srv" "$@"; }
 	write_libretrv_fakes "$T/lbin" "$T/ltarget/release"
 	game=$src/Live
 	arch=$src/archive/v2.06/blueprints/poi
-	mkdir -p "$game" "$arch/lair/candy" "$arch/shrine" "$arch/hub/2020_winter"
+	mkdir -p "$game" "$arch/lair/candy" "$arch/shrine" "$arch/hub/2020_winter" "$arch/dungeon/kit1" "$src/own/kit2"
 	printf 'version STABLE-103-473-A-340151\n' >"$game/manifest.txt"
 	: >"$game/Trove_x64.exe"
 	: >"$arch/lair/candy/cookie.blueprint"
 	: >"$arch/hub/2020_winter/hub_plaza.blueprint"
+	: >"$arch/dungeon/kit1/kit1.dungeon"
+	: >"$src/own/kit2/kit2.dungeon"
 	arun import "$game"
 	check "import takes the game install alone (exit $RC)" test "$RC" -eq 0
 	expect_out 'still needed: the dungeon archive .*or a hub entry' "import names the archive or an entry as still needed"
@@ -775,6 +790,7 @@ test_libretrv_archive_hub() {
 	check "trvd.yaml builds the hub from the archive" grep -qx '  hub: archive' "$srv/trvd.yaml"
 	check "trvd.yaml has no entry_content or map_columns" bash -c "! grep -qE '^ *(entry_content|map_columns):' '$srv/trvd.yaml'"
 	check "trvd.yaml names the dungeon archive" grep -qxF "  dungeon_archive: \"$srv/content/dungeon_archive\"" "$srv/trvd.yaml"
+	check "and its dungeon folder, for the Shadow Tower" grep -qxF "  dungeons: \"$srv/content/dungeon_archive/dungeon\"" "$srv/trvd.yaml"
 	if have python3 && python3 -I -c 'import yaml' 2>/dev/null; then
 		expect_rc 0 "the archive hub's trvd.yaml parses" python3 -I -c '
 import sys, yaml
@@ -787,11 +803,45 @@ assert w["map_stream"] is True and w["tutorial"] is True
 	else
 		skip "the archive hub's trvd.yaml parse (PyYAML not available)"
 	fi
+	arun import "$src/own"
+	arun run --no-build
+	check "a dungeons folder imported later is used instead (exit $RC)" \
+		test "$(grep '^  dungeons:' "$srv/trvd.yaml")" == "  dungeons: \"$srv/content/dungeons\""
 	fake_content "$src/hub.world-shared.jsonl" trv-world-entry/2 2026-11-28T00:00:00Z S2 world_conn 8 Hub
 	arun import "$src/hub.world-shared.jsonl"
 	arun run --no-build
 	check "an entry imported later takes over the unedited trvd.yaml (exit $RC)" \
 		bash -c "grep -qx '  entry_content: \"$srv/content/entry/hub.world-shared.jsonl\"' '$srv/trvd.yaml' && ! grep -q '^  hub:' '$srv/trvd.yaml'"
+
+	# An entry without the archive, on a server folder of its own: no tutorial, which trvd refuses
+	# without the archive, until the archive is imported.
+	srv=$T/esrv
+	arun import "$game" "$src/hub.world-shared.jsonl"
+	expect_out '^ready: ' "import says ready with a hub entry and no archive"
+	printf '#!/bin/sh\necho "192.0.2.1 via 10.0.1.1 dev eth0 src 10.0.1.12 uid 1000"\n' >"$T/lbin/ip"
+	chmod 0755 "$T/lbin/ip"
+	arun run --no-build
+	check "without the archive, trvd.yaml turns the tutorial off (exit $RC)" \
+		bash -c "grep -qx '  tutorial: false' '$srv/trvd.yaml' && ! grep -q '  dungeon_archive:' '$srv/trvd.yaml'"
+	arun import "$src/archive"
+	arun run --no-build
+	check "the archive imported later turns it on (exit $RC)" grep -qx '  tutorial: true' "$srv/trvd.yaml"
+
+	# The service at boot, before the machine has an address: trvd.yaml keeps the LAN address and
+	# systemd tries again. By hand, an offline machine serves itself.
+	before=$(cat "$srv/trvd.yaml")
+	printf '#!/bin/sh\nexit 2\n' >"$T/lbin/ip"
+	NOTIFY_SOCKET=$T/notify arun run --no-build
+	check "the service waits for the network and leaves trvd.yaml alone (exit $RC)" \
+		test "$RC:$(cat "$srv/trvd.yaml")" == "1:$before"
+	expect_out 'no network address yet, trying again' "and says so"
+	arun run --no-build
+	check "run by hand without a network serves this machine (exit $RC)" \
+		bash -c "test '$RC' -eq 0 && grep -qx '  public_world_address: 127.0.0.1' '$srv/trvd.yaml'"
+	NOTIFY_SOCKET=$T/notify arun run --no-build
+	check "the service of a server for this machine alone does not wait (exit $RC)" \
+		test "$(tail -n 1 <<<"$OUT")" == "fake trvd serving $srv/trvd.yaml"
+	rm -f -- "$T/lbin/ip"
 }
 
 main() {

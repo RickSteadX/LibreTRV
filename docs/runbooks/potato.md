@@ -47,35 +47,37 @@ trvd reads a small part of the 1.6 GB install. `trvd content-pack` writes that p
 format with its entries deflated: about 64 MB for build 103-457. Each operator builds a pack from their install and
 never shares it. A game patch needs a new pack.
 
-1. On the PC, take a trvd.yaml whose `install.path` is your install and that starts trvd (the protocol profiles, the
-   hub entry), and run `trvd content-pack --config that.yaml --out ~/trv-pack`. It loads everything a start loads
+1. On the PC, bring in the potato's content and start trvd once with `./libretrv` (`deploy/INSTALL.md`), then run
+   `target/release/trvd content-pack --config server/trvd.yaml --out ~/trv-pack`. It loads everything a start loads
    and notes each entry it reads. It then writes those entries, every prefab, every blueprint (an admin's `!stamp`
    reads them while trvd runs) and every English language file. Of the models, the ui and the particles it writes
    only the names. It also writes `manifest.txt` and `Trove_x64.exe`, which the fingerprint needs.
-2. Check it: `trvd check-config` on a copy of that config with `install.path` set to the pack prints the same
-   summary as on the install, apart from the path.
+2. Check it: `target/release/trvd check-config` on a copy of that config with `install.path` set to the pack prints
+   the same summary as on the install, apart from the path.
 3. Copy it to the potato as `/opt/trv/pack`, owned by root and readable by trvd.
 
 Without a pack, copy the install and trim the copy. `deploy/potato/trim-install.sh DIR` lists what trvd never reads
 (textures, audio, movies, fonts, the anti-cheat, the other languages, the client's programs), and `--apply` removes
 it, taking 1.6 GB down to 0.9 GB. The script refuses an install that Steam or Glyph manages.
 
-The dungeon archive (`world.dungeon_archive`) is a separate folder of about 50 MB. Copy it as it is.
+The dungeon archive (`world.dungeon_archive`, `world.dungeons`) is a separate folder of about 50 MB. Copy it as it is;
+trvd builds the hub and the Shadow Tower from it.
 
 ## 3. The potato
 
-Start from Raspberry Pi OS Lite 64-bit or another small distribution, then follow `deploy/system-service.md` sections
-2, 3 and 5 with these changes.
+Start from Raspberry Pi OS Lite 64-bit or another small distribution. Copy the binaries there and clone the
+repository for its `deploy/` and `protocol/` files, bring the tunnel up (section 4), then follow
+`deploy/system-service.md` sections 2, 3, 5 and 7 with these changes.
 
-- Use `deploy/potato/trvd.yaml` as the configuration, with your tunnel and VPS addresses. It listens on the
-  tunnel's address only and hands out the VPS's address. It lets in every source (accounts stay allow-listed), keeps
-  a player whose link drops for up to 3 minutes (`timeouts.dead_peer: 180`), and writes telemetry hourly into at most
-  20 MiB. check-config warns that trvd does not listen on the public address; behind the VPS that is expected.
-- For the unit, take `deploy/trvd.service` with `@INSTALL@` = `/opt/trv/pack`, plus the drop-in
-  `deploy/potato/trvd.service.d/potato.conf`. The drop-in starts trvd with the tunnel, caps glibc's arenas and returns
-  freed memory, sets `MemoryHigh` and `MemoryMax` for a 2 GB board (the comments give 1 GB and 4 GB), and lets the
-  internet in. trvd asks systemd for more start time every 10 s while it loads, so a cold start of a minute or two
-  on an SD card does not time out.
+- Use `deploy/potato/trvd.yaml` as the configuration, with the VPS's address in place of 203.0.113.7. It listens on
+  the tunnel's address only and hands out the VPS's address. It lets in every source (a sign-up needs an invite),
+  keeps a player whose link drops for up to 3 minutes (`timeouts.dead_peer: 180`), and writes telemetry hourly into at
+  most 20 MiB. check-config warns that trvd does not listen on the public address; behind the VPS that is expected.
+- For the unit, take `deploy/trvd.service` with `@INSTALL@` = `/opt/trv/pack` and `@LAN_CIDR@` = `10.66.0.0/24`, plus
+  the drop-in `deploy/potato/trvd.service.d/potato.conf`. The drop-in starts trvd with the tunnel, caps glibc's arenas
+  and returns freed memory, sets `MemoryHigh` and `MemoryMax` for a 2 GB board (the comments give 1 GB and 4 GB), and
+  lets the internet in. trvd asks systemd for more start time every 10 s while it loads, so a cold start of a minute
+  or two on an SD card does not time out.
 - Install the kernel and log settings:
 
   ```sh
@@ -106,18 +108,23 @@ Start from Raspberry Pi OS Lite 64-bit or another small distribution, then follo
 
 ## 4. The tunnel and the VPS
 
-- On the VPS, install `deploy/potato/vps/wg0.conf` (`sudo systemctl enable --now wg-quick@wg0`), `vps/sysctl.conf`
-  for forwarding, and `vps/forward.nft`. The nft rules forward TCP 6560 and 37001-37999 into the tunnel without
-  masquerade, so trvd sees each player's real address. They clamp every new connection's segment size to the path's
-  MTU, so the big entry frames never black-hole. They match only what crosses the tunnel, so the VPS's other
-  forwarding (Docker, a VPN) keeps working under its existing rules. Open UDP 51820 in the provider's firewall; where
-  hotspots block odd UDP ports, use 443.
-- On the potato, install `deploy/potato/wg0.conf`. It sets MTU 1380 and a keepalive every 25 s for the hotspot's NAT,
-  and routes only trvd's replies through the tunnel (packets from 10.66.0.2 go to routing table 200). When the potato
+- On the PC, `./libretrv --data ~/trv-potato proxy <VPS address>` fills in the files of `deploy/potato/`, keys
+  included, and writes them to `~/trv-potato/proxy`: `for-proxy/` for the VPS and `trv0.conf` for the potato.
+- On the VPS (Debian or Ubuntu), copy `for-proxy` there and run `sudo ./setup.sh` in it. It starts the tunnel, the
+  forward and Caddy, which serves the login over HTTPS and passes it to trvd through the tunnel. The nft rules
+  forward TCP 6560 and 37001-37999 into the tunnel without masquerade, so trvd sees each player's real address. They
+  clamp every new connection's segment size to the path's MTU, so the big entry frames never black-hole. They match
+  only what crosses the tunnel, so the VPS's other forwarding (Docker, a VPN) keeps working under its existing rules.
+  Open UDP 51820 and TCP 80, 443, 6560 and 37001-37999 in the provider's firewall. Where hotspots block odd UDP
+  ports, use UDP 443: change `ListenPort` in `for-proxy/trv0.conf` and the port of `Endpoint` in `trv0.conf`.
+- On the potato, install `trv0.conf` as `/etc/wireguard/wg0.conf` (mode 0600) and run
+  `sudo systemctl enable --now wg-quick@wg0`. It sets MTU 1380 and a keepalive every 25 s for the hotspot's NAT, and
+  routes only trvd's replies through the tunnel (packets from 10.66.0.2 go to routing table 200). When the potato
   moves to another wifi, WireGuard follows it without dropping the players.
-- Players use the launch kit, with the VPS address as the server's address.
+- Players use the launch kit that `trvd auth kit` writes on the potato, which names the VPS's address.
 
-Check it from outside with `nc -vz <VPS address> 6560`, and on the potato with `ss -tin 'sport = :6560'` (bbr, rtt).
+Check it from outside with `nc -vz <VPS address> 6560` and by opening `https://<VPS address>` in a browser, and on
+the potato with `ss -tin 'sport = :6560'` (bbr, rtt).
 
 ## 5. Running it
 

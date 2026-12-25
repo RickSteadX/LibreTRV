@@ -432,8 +432,9 @@ pub struct WorldConfig {
     #[serde(default)]
     pub spawn_templates: Option<PathBuf>,
     /// A folder of dungeon kits: its subfolders, each a
-    /// `.dungeon` file with its piece blueprints, read as untrusted data within limits. Absent (the
-    /// default), trvd's own lairs.
+    /// `.dungeon` file with its piece blueprints, read as untrusted data within limits. The dungeon
+    /// archive's is its `dungeon` folder. Absent (the default), the kits of `dungeon_archive`, or
+    /// trvd's own lairs without it too.
     #[serde(default)]
     pub dungeons: Option<PathBuf>,
     /// The dungeon archive's `v2.06/blueprints/poi` folder, laid out as the game's: trvd reads
@@ -2174,16 +2175,12 @@ world:
         assert_eq!(config.limits, LimitsConfig::default());
         assert_eq!(config.timeouts, TimeoutsConfig::default());
         assert!(config.relay.upstream_as.is_empty());
-        assert_eq!(
-            config.world.entry_content,
-            Some(PathBuf::from("/var/lib/trvd/hub.world-shared.jsonl"))
-        );
-        assert_eq!(config.world.hub(), HubKind::Captured);
+        assert_eq!(config.world.hub(), HubKind::Archive, "no private hub entry");
         assert_eq!(config.world.starter_class, "knight");
         assert!(config.admin.chat_accounts.is_empty(), "chat commands off");
         assert_eq!(config.world.spawn_templates, None);
         assert_eq!(config.world.base_stats, None);
-        assert!(!config.world.map_stream, "map streaming off");
+        assert!(config.world.map_stream, "the hub goes on past its plaza");
         assert_eq!(config.world.map_stream_radius, 192);
         assert_eq!(config.world.map_columns, None);
         assert_eq!(config.world.map_beyond, MapBeyondKind::Generated);
@@ -2194,7 +2191,30 @@ world:
             PathBuf::from("/var/lib/trvd/telemetry")
         );
         assert_eq!(config.network, NetworkConfig::default());
-        assert_eq!(config.auth, AuthConfig::default(), "libre mode");
+        assert_eq!(config.auth.mode, AuthMode::Libre);
+    }
+
+    /// Each configuration deploy/ ships lets players in: a login endpoint, an address for the
+    /// launch kit and the key exchange the kit's `server.pem` starts. Only the VPS's address of
+    /// the potato's is not listened on.
+    #[test]
+    fn the_shipped_files_let_players_log_in() {
+        for (file, forwarded) in [("trvd.example.yaml", false), ("potato/trvd.yaml", true)] {
+            let path = format!("{}/../../deploy/{file}", env!("CARGO_MANIFEST_DIR"));
+            let config = Config::load(path).unwrap();
+            assert!(!config.listen.auth.is_empty(), "{file}");
+            crate::identity::kit::server_cfg(&config).unwrap();
+            assert_eq!(config.auth.key_exchange, KeyExchangeMode::Require, "{file}");
+            let warned: Vec<String> = (config.warnings().into_iter())
+                .map(|issue| issue.key)
+                .collect();
+            let expected: &[&str] = if forwarded {
+                &["world.public_world_address"]
+            } else {
+                &[]
+            };
+            assert_eq!(warned, expected, "{file}");
+        }
     }
 
     #[test]

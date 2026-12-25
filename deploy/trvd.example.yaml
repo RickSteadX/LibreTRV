@@ -3,6 +3,7 @@
 #   sudo install -m 0640 -o root -g trvd deploy/trvd.example.yaml /etc/trvd/trvd.yaml
 # trvd runs under ProtectHome=tmpfs: it can read nothing under /home except the game install
 # (BindReadOnlyPaths= in trvd.service), so every other path here must live outside /home.
+# 10.0.1.12 and 10.0.1.0/24 stand for this machine's LAN address and network: put in yours.
 
 # The user's own game install: the Games/Trove/Live directory. Read-only; never written.
 # Must be the same path as BindReadOnlyPaths= in /etc/systemd/system/trvd.service.
@@ -21,11 +22,13 @@ listen:
   world:
     - 127.0.0.1
     - 10.0.1.12
-  # The login endpoint and sign-up page of auth.mode libre: plain HTTP, so a loopback, private or
-  # tailnet address only, with Caddy or tailscale serve in front for HTTPS (auth.public_url).
-  # Empty, the default, serves none.
+  # The login endpoint and sign-up page of auth.mode libre, which players reach at
+  # auth.public_url: plain HTTP, so a loopback, private or tailnet address only, with Caddy or
+  # tailscale serve in front for players elsewhere. Empty, the default, serves none, and nobody
+  # can log in through the game's window.
   auth:
     - 127.0.0.1:8791
+    - 10.0.1.12:8791
   # The metrics scrape endpoint, GET /metrics in Prometheus text (players, worlds, ticks, the
   # store's queue, bytes, the budget): loopback, private or tailnet only. Empty serves none.
   # deploy/prometheus-alerts.yml holds alert rules for it.
@@ -70,12 +73,12 @@ world:
   # on an install without archives. It is never for play, since blocks saved under it name
   # placeholder paths that a real palette does not have.
   content: install
-  # The hub entry, a trv-world-entry/2 file from your content folder; optional (see hub). trvd
-  # sends it to every player entering a world, with the player's entity id, world id and account
-  # id put in. It builds each player's own entity into it from the install's class files and its
-  # own records. Keep it readable by trvd's user only. `trvd check-config` loads it and prints its
-  # counts.
-  entry_content: /var/lib/trvd/hub.world-shared.jsonl
+  # The captured hub's entry, a trv-world-entry/2 file; left out, the hub is the archive's (see
+  # hub). trvd sends it to every player entering a world, with the player's entity id, world id
+  # and account id put in. It builds each player's own entity into it from the install's class
+  # files and its own records. Keep it readable by trvd's user only. `trvd check-config` loads it
+  # and prints its counts.
+  # entry_content: /var/lib/trvd/hub.world-shared.jsonl
   # Where the hub comes from. `captured` serves the hub of entry_content and needs it. `archive`
   # builds the hub from the hub kits of dungeon_archive (its hub folder): it needs dungeon_archive
   # and map_beyond: generated, the default. The default is `captured` when entry_content is set,
@@ -83,7 +86,7 @@ world:
   # without them: wearing titles, the Welcome screen's events, item carry limits, the community
   # leaderboards, the club portals' picks and the catalogs of the merchants trvd serves from a
   # capture. trvd names them in one warning at start.
-  # hub: captured
+  # hub: archive
   # The archive hub's kit. `auto`, the default, picks by the date: an event's kit (such as
   # 2020_winter_snowfest) while the event runs, else the season's, with the dated
   # hub_<name>_<month><year> pieces in their event's month. A restart picks again. A folder name of
@@ -108,7 +111,7 @@ world:
   # A cornerstone file a new account's slot 0 holds from its start, so that its first claim
   # raises it: a trv-cornerstone/1 file, the format the admin cornerstone import reads. Absent,
   # slot 0 starts empty.
-  # starter_cornerstone: /home/you/.local/share/troveps/content/starter-hut.cornerstone.jsonl
+  # starter_cornerstone: /var/lib/trvd/starter-hut.cornerstone.jsonl
   # The base stats every player gets (its stats component's base array), a trv-base-stats/1
   # file. Without it trvd uses its own built-in base stats.
   # base_stats: /var/lib/trvd/hub-world.base-stats.jsonl
@@ -117,20 +120,24 @@ world:
   # warning so that old configurations start.
   # A folder of dungeon kits: subfolders each holding a `.dungeon`
   # file and its piece blueprints. The adventure worlds place the kits of their biomes. trvd reads
-  # the folder as untrusted data, within limits, and runs nothing from it. Left out, the worlds hold
+  # the folder as untrusted data, within limits, and runs nothing from it. The dungeon archive's
+  # is its v2.06/blueprints/poi/dungeon, which dungeon_archive does not read. The Shadow Tower and
+  # the Drowned World's and Cursed Skylands' Larges stand on these kits: left out, there are none.
+  # The adventure worlds then hold the archive's lairs and shrines or, without dungeon_archive too,
   # trvd's own lairs, made from the install's blueprints.
-  # dungeons: /var/lib/trvd/dungeons
-  # The dungeon archive's v2.06/blueprints/poi folder: trvd reads the kits of its lair and shrine
-  # folders, named by their paths (lair/candy/cookie), as untrusted data within limits, into their
-  # biomes' draws, and an admin may place them by name. They are the work of the game's developers
-  # and of the players and builders the archive's CONTRIBUTORS.md credits: read from your folder,
-  # never redistributed. trvd reads their pieces again while it runs, so moving the folder
-  # leaves their dungeons bare until a restart. The Sky Realm takes its arrival island, its Dark
+  dungeons: /var/lib/trvd/dungeon-archive/v2.06/blueprints/poi/dungeon
+  # The v2.06/blueprints/poi folder of the dungeon archive, the GitHub repository
+  # trove-dungeon-archive: trvd reads the kits of its lair and shrine folders, named by their
+  # paths (lair/candy/cookie), as untrusted data within limits, into their biomes' draws, and an
+  # admin may place them by name. They are the work of the game's developers and of the players
+  # and builders the archive's CONTRIBUTORS.md credits: read from your folder, never
+  # redistributed. trvd reads their pieces again while it runs, so moving the folder leaves their
+  # dungeons bare until a restart. The Sky Realm takes its arrival island, its Dark
   # Heart lairs (lair/radiant) and the red X a lair's end stamps (red_x) from it too; without it
   # the Sky Realm has a stand-in island and no lair. The hourly challenge's coin games are played
   # on its minigame maps (data/minigames.yaml); without it they never run. With hub: archive (the
   # default without entry_content) the hub is built from its hub folder.
-  # dungeon_archive: /var/lib/trvd/dungeon-archive/v2.06/blueprints/poi
+  dungeon_archive: /var/lib/trvd/dungeon-archive/v2.06/blueprints/poi
   # The size of every ore node in the adventure worlds and the Sky Realm against the official one,
   # 0.25 to 8: at 2 a Crystallized Cloud mound holds up to 70 cells instead of 35 and a land node
   # twice as many on average, and the nodes stand as often, so there is about twice the ore.
@@ -143,6 +150,9 @@ world:
   # cut from, and is drawn as one of that kit's variations; the log names each match.
   # trvd reads the folder as untrusted data, within limits.
   # lairs: /var/lib/trvd/lairs
+  # A folder of props, the peaceful hills' giant sunflowers: one {name}.blueprint each, with its
+  # family in props.jsonl. trvd reads the folder as untrusted data, within limits. Left out, none.
+  # props: /var/lib/trvd/props
   # The live events (shadowseve, snowfest, sunfest, bunfest): an event's dungeons, such as the
   # Snowfest trees and the Shadows Eve pumpkin lairs, stand only while it is on. The calendar
   # turns them on in their months; those listed here are on all the time.
@@ -176,9 +186,8 @@ world:
   # data/ folder serves.
   # data_dir: /var/lib/trvd/data
   # Map streaming: as a player walks, trvd sends the hub's map columns past the entry's 64, the
-  # ground map_beyond names, and widens the hub to +-4096 blocks. Needs entry_content. Off by
-  # default.
-  # map_stream: false
+  # ground map_beyond names, and widens the hub to +-4096 blocks, with either hub. Off by default.
+  map_stream: true
   # How far around a player columns are streamed, in blocks (16 to 512): a circle of whole
   # columns, 12 of them at 192 as the official hub had, or less when the player's client reports
   # a smaller draw distance (at least 96). A column counts as held until the client may have
@@ -321,8 +330,8 @@ admin:
 
 access:
   # Source networks allowed to open AS and world connections. Checked by trvd in addition to
-  # IPAddressAllow= in trvd.service and the nftables rules. Accounts are allow-listed separately
-  # (trvctl account allow / allow-pending); unknown accounts are refused, never forwarded.
+  # IPAddressAllow= in trvd.service and the nftables rules. A player still needs an account
+  # (auth.signup).
   allowed_cidrs:
     - 127.0.0.0/8
     - 10.0.1.0/24
@@ -474,12 +483,14 @@ auth:
   # `trvd auth init`, readable by trvd only.
   secrets_dir: /etc/trvd/auth
   # The address players' clients post their name and password to, scheme and host only:
-  # https://<host> behind Caddy or tailscale serve (the certificate must name the host; the client
-  # checks the name, not the chain). It goes into the launch kit's [Auth] ServerAddress.
-  # public_url: https://trv.example.org
+  # http://<LAN address>:8791 on a LAN or a VPN, https://<host> behind Caddy or tailscale serve
+  # (the certificate must name the host; the client checks the name, not the chain). It goes into
+  # the launch kit's [Auth] ServerAddress.
+  public_url: http://10.0.1.12:8791
   # Proxies in front of listen.auth whose X-Forwarded-For names the player's address.
   trusted_proxies: []
-  # off, allow or require: the client's RSA key exchange ([KeyExchange] PublicKeyFile, the launch
-  # kit's server.pem) at the start of every connection, after which a passive listener cannot
-  # read the session. Require it on a public server.
-  key_exchange: off
+  # off (the default), allow or require: the client's RSA key exchange ([KeyExchange]
+  # PublicKeyFile, the launch kit's server.pem) at the start of every connection, after which a
+  # passive listener cannot read the session. Off refuses a client whose kit has server.pem,
+  # require one whose kit lacks it: hand out a new kit after a change.
+  key_exchange: require

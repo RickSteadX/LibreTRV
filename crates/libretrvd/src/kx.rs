@@ -64,7 +64,10 @@ impl KxRefusal {
             Self::Required => "auth.key_exchange is require and the client did not run it (its \
                                launch kit lacks server.pem)"
                 .to_owned(),
-            Self::Off => "the client runs the key exchange and auth.key_exchange is off".to_owned(),
+            Self::Off => "the client runs the key exchange (its launch kit has server.pem) and \
+                          auth.key_exchange is off; set it to allow or require, or hand out a \
+                          new kit"
+                .to_owned(),
             Self::Malformed => "KEY_EXCHANGE_DATA lacks its key or IV".to_owned(),
             Self::Limited => format!(
                 "the address ran more than {EXCHANGES_PER_MINUTE} key exchanges this minute"

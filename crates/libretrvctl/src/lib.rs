@@ -709,8 +709,8 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             if !yes {
                 return Err(Failure::Usage(format!(
                     "import skip marks account {account} as imported with an empty profile, so its \
-                     first entrance is never imported from the official servers (a real import \
-                     later takes import arm and import apply); re-run with --yes to confirm"
+                     first entrance is never imported from the official servers; re-run with --yes \
+                     to confirm"
                 )));
             }
             Request::ImportSkip(ImportSkipParams {

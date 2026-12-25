@@ -27,7 +27,7 @@ use libretrv_world::new_start::NewStart;
 use libretrv_world::tower::{Tower, TowerData};
 use tracing::{debug, info, warn};
 
-use crate::config::{Config, ContentSource, HUB_SEASON_AUTO, HubKind, HubPlazaKind};
+use crate::config::{AuthMode, Config, ContentSource, HUB_SEASON_AUTO, HubKind, HubPlazaKind};
 use crate::protocol;
 use crate::world::classes::CLASS_NUMBERS;
 use crate::world::columns::{
@@ -1021,16 +1021,24 @@ pub fn load_sky_marker(config: &Config) -> Option<Arc<libretrv_content::blueprin
     }
 }
 
+/// Why there is no Shadow Tower without `world.dungeons`, and the folder that gives it one.
+const NO_TOWER_KITS: &str = "its kits come from world.dungeons, which names no folder; the dungeon \
+                             archive's is v2.06/blueprints/poi/dungeon";
+
 /// Step 6 too: the Shadow Tower (`libretrv_world::tower`) of `kits`, the kits of `world.dungeons`,
-/// its lobby and Pinnacles read from that folder too; `None`, with a warning, when any of it does
-/// not read.
+/// its lobby and Pinnacles read from that folder too; `None`, logged, without that folder or when
+/// any of it does not read.
 pub fn load_tower(
     config: &Config,
     kits: Option<&Kits>,
     recipes: &RecipeBook,
     install: &SharedInstall<'_>,
 ) -> Option<Arc<Tower>> {
-    let (folder, kits) = (config.world.dungeons.as_ref()?, kits?);
+    let Some(folder) = &config.world.dungeons else {
+        info!("no Shadow Tower: {NO_TOWER_KITS}");
+        return None;
+    };
+    let kits = kits?;
     let sets = (install.get().map_err(str::to_owned))
         .and_then(|install| FloorSets::load(install).map_err(|error| error.to_string()));
     let read = |rooted: &libretrv_world::tower::Rooted| {
@@ -2170,6 +2178,9 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         Ok(None) => {}
         Err(error) => problem(&mut report, error.to_string()),
     }
+    if config.world.dungeons.is_none() {
+        let _ = writeln!(report, "the Shadow Tower: none ({NO_TOWER_KITS})");
+    }
     match load_delves(&config) {
         Ok(Some(rooms)) => {
             let counts: Vec<String> = (rooms.sets().iter())
@@ -2320,12 +2331,13 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         config.timeouts.keepalive,
         config.timeouts.world_login
     );
-    let _ = writeln!(
-        report,
-        "import relay: not in this build ({} relay.upstream_as entries ignored); first entrances \
-         need `trvctl import skip`",
-        config.relay.upstream_as.len()
-    );
+    if config.auth.mode == AuthMode::Glyph {
+        let _ = writeln!(
+            report,
+            "import relay: not in this build; an account made by `trvctl account allow` needs \
+             `trvctl import skip` before its first login"
+        );
+    }
     match problems {
         0 => {
             let _ = writeln!(report, "result: ok");

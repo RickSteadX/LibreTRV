@@ -56,19 +56,27 @@ everywhere.
 
 ## Admins
 
+`./libretrv run` does the first three steps itself, and its trvctl is `./libretrv ctl`. For the
+system service, `deploy/system-service.md` has the commands in order.
+
 1. `trvd auth init` writes the ticket signing key and the key exchange's RSA key into
    `auth.secrets_dir`. Run it as trvd's user.
 2. In trvd.yaml:
    - `auth.mode: libre`;
    - `listen.auth: [127.0.0.1:8791]`;
    - `auth.public_url: https://<host>`;
-   - `auth.trusted_proxies: [127.0.0.1/32]` when a proxy fronts it.
+   - `auth.trusted_proxies: [127.0.0.1/32]` when a proxy fronts it;
+   - `auth.key_exchange: require`.
 
    Put HTTPS in front of it with Caddy (`reverse_proxy 127.0.0.1:8791`) or `tailscale serve`.
    The client checks that the certificate names the host and nothing more. A certificate you make
    yourself must carry the host's name or IP in its subjectAltName (tested with the real client).
-3. `trvd auth kit --out DIR` writes the kit: the two scripts, `libre-server.cfg` and, once the key
-   exchange's key exists, `server.pem`. Hand the folder to your players.
+   On a LAN or a VPN, plain HTTP will do: the server's address there in `listen.auth`, and
+   `auth.public_url: http://<address>:8791`.
+3. `trvd auth kit --out DIR`, run as root or trvd's user, writes the kit: the two scripts,
+   `libre-server.cfg` and, unless `auth.key_exchange` is off, `server.pem`. Hand the folder to your
+   players, and write a new one when `auth.key_exchange` changes: off refuses the clients of a kit
+   with `server.pem`.
 4. Sign-up: `trvctl invite create --uses N --days D`; hand the code to the player (`--inviter
    ACCOUNT` counts its sign-ups toward that player's Refer-A-Friend badge). To let anyone
    in, set `trvctl auth signup open` or `auth.signup: open`; `off` lets nobody new in. To hold

@@ -2,7 +2,8 @@
 
 trvd keeps everything a player owns in one SQLite file, `store.db_path` (by default
 `/var/lib/trvd/trvd.db`, WAL mode). trvd copies it while it runs; restoring a copy needs trvd
-stopped.
+stopped. The commands are the system service's. For a `./libretrv` server the folder is `server/`,
+owned by you, so leave out `sudo` and `-o trvd -g trvd`; trvctl is `./libretrv ctl`.
 
 ## Backups
 
@@ -24,13 +25,15 @@ stopped.
 
 ## Restoring a copy
 
-1. List the copies: `ls -l /var/lib/trvd/backups/`. Pick one; copies are named by their UTC time.
-2. Check it, read-only: `sqlite3 -readonly /var/lib/trvd/backups/trvd-20261206T030000Z.db
+1. List the copies: `sudo ls -l /var/lib/trvd/backups/`. Pick one; copies are named by their UTC time.
+2. Check it, read-only: `sudo sqlite3 -readonly /var/lib/trvd/backups/trvd-20261206T030000Z.db
    'PRAGMA integrity_check;'` must print `ok`.
 3. Warn the players and stop trvd: `trvctl server shutdown --in 300 --yes`, or at once
    `sudo systemctl stop trvd`.
 4. Keep the current database aside, with its WAL files:
-   `sudo mkdir /var/lib/trvd/replaced && sudo mv /var/lib/trvd/trvd.db* /var/lib/trvd/replaced/`.
+   `sudo sh -c 'mkdir /var/lib/trvd/replaced && mv /var/lib/trvd/trvd.db* /var/lib/trvd/replaced/'`.
+   Go on only once `sudo ls /var/lib/trvd` shows no `trvd.db`, `trvd.db-wal` or `trvd.db-shm`: step 5
+   overwrites them.
 5. Put the copy in place under the database's name, owned by trvd, mode 0600:
    `sudo install -o trvd -g trvd -m 0600 /var/lib/trvd/backups/trvd-20261206T030000Z.db
    /var/lib/trvd/trvd.db`. Do not copy a `-wal` or `-shm` file with it: a backup has none.

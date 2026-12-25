@@ -1,14 +1,14 @@
 //! `trvd auth kit --out DIR`: the launch kit an admin hands players, for the game's own login
 //! window (docs/runbooks/players.md). It holds the two launch scripts, and `libre-server.cfg`
 //! with the login endpoint's public address and the AS's. It also holds `README.txt` for the
-//! player ([`PLAYER_TEXT`]), and `server.pem`, the key exchange's public key, when `trvd auth
-//! init` wrote one.
+//! player ([`PLAYER_TEXT`]), and `server.pem`, the key exchange's public key, unless
+//! `auth.key_exchange` is off: a client given it starts every connection with the exchange.
 
 use std::io::Write;
 use std::net::IpAddr;
 use std::path::Path;
 
-use crate::config::Config;
+use crate::config::{Config, KeyExchangeMode};
 
 /// The Linux launcher (Steam's Proton).
 const LAUNCH_SH: &str = include_str!("../../../../tools/libre-launch.sh");
@@ -84,9 +84,22 @@ pub fn write_kit(config: &Config, dir: &Path, out: &mut dyn Write) -> bool {
 fn write(config: &Config, dir: &Path, out: &mut dyn Write) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let cfg = server_cfg(config)?;
+    let pem = match config.auth.key_exchange {
+        KeyExchangeMode::Off => None,
+        KeyExchangeMode::Allow | KeyExchangeMode::Require => {
+            let path = config.auth.secrets_dir.join(KX_PUBLIC_FILE);
+            let pem = std::fs::read(&path).map_err(|error| {
+                format!(
+                    "the kit's server.pem, {}: {error} (`trvd auth init` writes it; run both as \
+                     root or trvd's user)",
+                    path.display()
+                )
+            })?;
+            Some(pem)
+        }
+    };
     let shown = |error: std::io::Error| format!("{}: {error}", dir.display());
     std::fs::create_dir_all(dir).map_err(shown)?;
-    let pem = std::fs::read(config.auth.secrets_dir.join(KX_PUBLIC_FILE)).ok();
     let mut files: Vec<(&str, &[u8])> = vec![
         ("libre-launch.sh", LAUNCH_SH.as_bytes()),
         ("libre-launch.bat", LAUNCH_BAT.as_bytes()),
@@ -104,12 +117,44 @@ fn write(config: &Config, dir: &Path, out: &mut dyn Write) -> Result<(), String>
         let _ = writeln!(out, "wrote {}", path.display());
     }
     if pem.is_none() {
+        // One left by an earlier kit in this folder would still start the exchange.
+        let stale = dir.join("server.pem");
+        if stale.exists() {
+            std::fs::remove_file(&stale).map_err(shown)?;
+        }
         let _ = writeln!(
             out,
-            "no {} in auth.secrets_dir: the kit runs without the key exchange (`trvd auth init` \
-             writes one)",
-            KX_PUBLIC_FILE
+            "no server.pem: auth.key_exchange is off, so the kit runs without the key exchange"
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A client with `server.pem` starts with the key exchange, which `off` refuses: that kit goes
+    /// without it, and the others are not written without it.
+    #[test]
+    fn server_pem_follows_the_key_exchange() {
+        let dir = tempfile::tempdir().unwrap();
+        let (keys, kit) = (dir.path().join("auth"), dir.path().join("kit"));
+        let mut config = Config::load(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/trvd.example.yaml"
+        ))
+        .unwrap();
+        config.auth.public_url = Some("https://trv.example.org".to_owned());
+        config.auth.secrets_dir.clone_from(&keys);
+        let mut out = Vec::new();
+        config.auth.key_exchange = KeyExchangeMode::Require;
+        assert!(!write_kit(&config, &kit, &mut out), "no key to hand out");
+        assert!(crate::identity_init(&keys, false, &mut out));
+        assert!(write_kit(&config, &kit, &mut out));
+        assert!(kit.join("server.pem").exists());
+        config.auth.key_exchange = KeyExchangeMode::Off;
+        assert!(write_kit(&config, &kit, &mut out));
+        assert!(kit.join("libre-server.cfg").exists() && !kit.join("server.pem").exists());
+    }
 }

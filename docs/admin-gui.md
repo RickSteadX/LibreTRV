@@ -5,11 +5,12 @@ the admin socket, so trvd checks, refuses or audits every change the same way. I
 
 ## Start it
 
-On the host where trvd runs, as a user who may use the admin socket (root, trvd's user or the `trvd-admin`
-group):
+Build it once in the checkout. Then start it on the host where trvd runs, as a user who may use the admin socket
+(root, trvd's user or the `trvd-admin` group; for a `./libretrv` server, the user who runs it):
 
-```
-trv-admin-gui --socket /run/trvd/admin.sock
+```sh
+cargo build --release -p libretrv-admin-gui
+target/release/trv-admin-gui --socket /run/trvd/admin.sock     # a ./libretrv server: --socket server/admin.sock
 ```
 
 It prints a link, `http://127.0.0.1:8790/?token=...`. Open that link in a browser on the same host. Ctrl-C stops it.
@@ -23,18 +24,19 @@ It prints a link, `http://127.0.0.1:8790/?token=...`. Open that link in a browse
 
 One tab per area; each card is one admin method, and every call's JSON result goes to the log on the right.
 
-| Tab | Methods |
+| Tab | What it does |
 |---|---|
-| Server | `status`, `audit.tail`, `server.metrics`, `server.net` |
-| Telemetry | `telemetry.report` as four cards (summary, calls with an "unanswered only" box, issues with their samples, usage with the histograms), each with a window of 1h, 24h, 7d, 30d or all; `telemetry.export`, the JSON shown with a copy button. Telemetry holds no player, account, address or health |
-| Accounts | `account.list`, `import.status`, `account.privilege`, `account.collections` (the all-collections test switch), `account.reset_profile`, `account.allow`, `account.deny`, `account.pending`, `account.allow_pending`, `import.arm`, `import.cancel`, `import.apply`, `import.skip` |
-| Sign-up | `auth.status`, `auth.signup` (open, by invite or off, approval on or off, kept over trvd.yaml), `invite.create` (the code shown once; an inviter counts its sign-ups as referrals), `invite.list`, `invite.revoke` (redeem codes too), `redeem.create` (a code whose claim each of N players redeems once with `/redeem`), `account.setup_code` (a setup or password-reset code for the name box), `auth.sessions` (live tickets), `auth.ticket` (a signed ticket for a test client), `auth.revoke`; waiting sign-ups are in Accounts' `account.pending` as `signup-<id>` |
-| Players | who is online and where (`status` with `player.where`), `xp.grant`, `level.set`, `subclass.set`, `progression.show`, `progression.set`, `mastery.grant`, `mastery.set`, `wallet.grant`, `store.grant`, `claims.list`, `claims.grant`, `metrics.show`, `metrics.set` (a dragon's souls as `DragonSouls4`), `badges.list`, `badges.grant`, `titles.list`, `titles.grant`, `adventures.show`, `adventures.grant`, `adventures.complete`, `boards.show`, `boards.clear`, `daily.set`, `tome.set`, `rested.set` |
-| Items | `item.search` with a pick list, `inventory.grant`, `gear.grant` (a piece named or random, every value optional, force), `gem.grant` (by element and size, or named), `inventory.list`, `inventory.remove`, `gear.restat` (a dry run unless its box is ticked) |
-| Collections | `collection.list` (the switch, then per kind how many the account owns and which ones it earned without the switch, defaults marked), `collection.grant`, `collection.remove` |
-| Worlds | `world.list`, `challenge.show`, `challenge.start`, `challenge.stop` (the hourly challenge, in every world), `pvp.show`, `pvp.open` (a PvP match), `world.tp`, `world.assign`, `world.create`, `world.pvp`, `world.protection`, `world.zone`, `world.dungeons`, `world.dungeon_place`, `world.place_object`, `cornerstone.import` (a file the page reads), `world.areas`, `world.protect`, `world.unprotect`, `world.reset`, `world.regen` |
-| Mobs | `mob.list`, `mob.spawn`, `mob.titan`, `mob.despawn`, `mob.kill`, `tower.run` (the dungeon sweep's run of one kit's room) |
-| Puppets | `puppet.list`, `puppet.add`, `puppet.status`, `puppet.remove`, `puppet.act` (every action), chat lines |
+| Server | Status, the audit log, world threads, network use, announcements, the message of the day, the maintenance lock, reload, backup, shutdown |
+| Telemetry | The report over 1 hour to 30 days, and its export. It holds no player, account, address or health |
+| Accounts | List, allow, deny, pending sign-ups, privilege, all collections, profile reset, snapshots and restore, export, delete, import state |
+| Sign-up | The sign-up switch, invites, redeem codes, setup and password-reset codes, live tickets |
+| Moderation | Bans, mutes, kicks, trade blocks, renames, notes, a player's record, spam reports, address bans |
+| Players | Who is online and where, `!` commands, XP and levels, progression, mastery, wallet, claims, badges, titles, adventures, leaderboards, clubs, gardens, trades and the market |
+| Items | Item search, granting items, gear and gems, inventories, restat |
+| Collections | What an account owns, granting and removing |
+| Worlds | List, create, teleport, PvP, protection, dungeons, placed objects, cornerstone import, the hourly challenge, reset and regenerate |
+| Mobs | List, spawn, despawn, kill, titans, a run of one Shadow Tower room |
+| Puppets | Add, remove and drive test players |
 
 The bar at the top holds the current account, world and puppet; clicking a row of a list sets them, and new cards
 start with them filled in.
@@ -42,8 +44,9 @@ start with them filled in.
 The admin methods `mob.list`, `mob.spawn`, `mob.despawn` and `player.where` do for an account's player what the
 player's `!spawn`, `!despawn` and `!where` chat commands do. trvd audits spawns and despawns.
 
-Still only chat commands, with no admin method: `!drop` (loot on the ground), `!probe`, `!stamp`, `!unstamp`,
-`!pickup` and `!blueprints`. `trvd check-config` is a trvd command, not an admin method.
+`!drop` (loot on the ground), `!probe`, `!stamp`, `!unstamp`, `!pickup` and `!blueprints` have no method of their own:
+the Players tab's "Run a ! command" card runs them, and any other `!` line, for a player who is online.
+`trvd check-config` is a trvd command, not an admin method.
 
 ## Safety
 

@@ -1,18 +1,17 @@
 # Installing a LibreTRV server
 
-You need a Linux machine with git and a recent Rust ([rustup.rs](https://rustup.rs); distribution packages are often too old). Then:
+You need a Linux machine with git and a recent Rust ([rustup.rs](https://rustup.rs); distribution packages are often too old), your own game install, and the dungeon archive: the GitHub repository `trove-dungeon-archive`, cloned or as its zip. Then:
 
 ```sh
 git clone https://github.com/RickSteadX/LibreTRV.git LibreTRV && cd LibreTRV
-./libretrv import <game install> <dungeon archive> <dungeons folder> <content folder>
+./libretrv import <game install> <dungeon archive>
 ./libretrv run
 ```
 
-For example, with a Steam install, the archive's zip and the rest in your home:
+For example, with a Steam install and the archive's zip:
 
 ```sh
-./libretrv import ~/.local/share/Steam/steamapps/common/Trove/Games/Trove/Live \
-  ~/Downloads/trove-dungeon-archive-main.zip ~/Downloads/dungeon ~/trv-content
+./libretrv import ~/.local/share/Steam/steamapps/common/Trove/Games/Trove/Live ~/Downloads/trove-dungeon-archive-main.zip
 ```
 
 ## What the steps do
@@ -20,16 +19,17 @@ For example, with a Steam install, the archive's zip and the rest in your home:
 `./libretrv import` brings in everything trvd reads apart from the code. It takes folders and zips and recognises each kind by its contents:
 
 - The game install (its `Games/Trove/Live` folder, or the `Trove` folder above it), or a pack from `trvd content-pack`. Required. It is linked, not copied; `--copy` copies it.
-- The dungeon archive (trove-dungeon-archive's `v2.06/blueprints/poi`, or the repository's zip), the dungeons folder, lairs and props. Without a hub entry, trvd builds the hub from the archive's hub kits.
-- The hub entry, a `trv-world-entry/2` file from your content folder. Optional: with one, trvd serves that captured hub instead. Map columns of the same world go with it. The base stats, the starter hut's cornerstone file and the geode hub's entry come from the content folder too.
+- The dungeon archive (the repository, its zip or its `v2.06/blueprints/poi` folder). trvd builds the hub, the tutorial and the dungeons from it; the Shadow Tower and the Larges of the Drowned World and the Cursed Skylands stand on its `dungeon` folder. Required, unless you have a hub entry; there is no tutorial without the archive.
+- Folders of your own blueprints, all optional: lairs (`candy_1_A.blueprint`), props (a `props.jsonl` with its blueprints) and a dungeons folder (one subfolder with a `.dungeon` file per dungeon), which trvd uses instead of the archive's `dungeon` folder.
+- Content files of your own, optional too: a hub entry, a `trv-world-entry/2` file, makes trvd serve that captured hub instead, with map columns of the same world. The geode hub's entry opens the Geode hub, which leads to the caves. The others are the base stats and the starter hut's cornerstone file.
 
-`run` needs the game install and either the dungeon archive or a hub entry; import says what is still missing. The hub built from the archive lacks a few things only a captured entry holds: wearing titles, the Welcome screen's events, item carry limits, the community leaderboards, the club portals' picks and the catalogs of some merchants. trvd names them in a warning at startup.
+`import` says what is still missing. The hub built from the archive lacks a few things only a captured entry holds: wearing titles, the Welcome screen's events, item carry limits, the community leaderboards, the club portals' picks and the catalogs of some merchants. trvd names them in a warning at startup.
 
 Everything lands in `server/content/`, which git ignores, and `server/libretrv.state` records what was chosen. When a folder holds several files of one kind, the newest wins and import lists the others. For world entries and map columns, "newest" means the newest recording, then the newest file. To use another file, import it on its own. Running import again is safe.
 
 `./libretrv run` builds trvd and trvctl in release (the first build takes a few minutes), then:
 
-1. writes `server/trvd.yaml` on the first run, with the tutorial for new accounts, the starter hut, trvd's account service with invite sign-up, the key exchange required, and account 1 as the in-game admin;
+1. writes `server/trvd.yaml` on the first run, with the tutorial for new accounts, trvd's account service with invite sign-up, the key exchange required, and account 1 as the in-game admin;
 2. makes the login keys once and runs `trvd check-config`;
 3. writes the players' kit to `server/kit/` and `server/libretrv-kit.zip`;
 4. prints the first invite command and starts trvd in the foreground. Ctrl-C stops it.
@@ -40,11 +40,11 @@ In another terminal, make the first invite and sign up with it yourself. The fir
 ./libretrv ctl invite create --uses 1 --days 7 --note me
 ```
 
-Players start TRV from the kit and sign up in the game's login window with a new username, a password and their code ([players.md](../docs/runbooks/players.md)). Without a proxy, trvd serves this machine's LAN address, the one its default route uses (`--listen ADDR` picks another). For players outside the LAN, see the next section.
+Then send each friend `server/libretrv-kit.zip` and an invite of their own. Players start TRV from the kit and sign up in the game's login window with a new username, a password and their code ([players.md](../docs/runbooks/players.md)). Without a proxy, trvd serves this machine's LAN address, the one its default route uses (`--listen ADDR` picks another). For players outside the LAN, see the next section.
 
 `server/trvd.yaml` is yours to edit, and [trvd.example.yaml](trvd.example.yaml) explains every key. Once you edit it, `run` leaves it alone. When an import or an option would change it, the new version goes to `trvd.yaml.new` and `run` prints the lines to carry over.
 
-`./libretrv ctl` runs trvctl on this server's admin socket. `./libretrv service` runs the server as a systemd user unit instead (logs: `journalctl --user -u libretrv -f`). After a `git pull`, run `./libretrv build` and `systemctl --user restart libretrv`.
+`./libretrv ctl` runs trvctl on this server's admin socket. After a first `run`, `./libretrv service` runs the server as a systemd user unit instead (logs: `journalctl --user -u libretrv -f`). After a `git pull`, run `./libretrv build` and `systemctl --user restart libretrv`.
 
 ## Behind a proxy
 

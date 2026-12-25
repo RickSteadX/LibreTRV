@@ -20,8 +20,10 @@ use support::*;
 /// Glyph ids of the accounts the store is prepared with.
 const STAGED: &str = "800000000000301";
 const OTHER: &str = "800000000000302";
+const ARMED: &str = "800000000000305";
 
-/// An account with a staged re-import, as the relay would leave it, plus an account in `never`.
+/// An account with a staged re-import, as the relay would leave it, plus an account in `never` and
+/// one armed for the relay.
 fn prepare(store: &mut Store) {
     let admin = Actor::Admin { uid: 0, pid: 1 };
     let account = store
@@ -74,6 +76,9 @@ fn prepare(store: &mut Store) {
         )
         .unwrap();
     store.accounts().allow(admin, OTHER, Some("Other")).unwrap();
+    let armed = (store.accounts().allow(admin, ARMED, Some("Armed"))).unwrap();
+    store.import().skip(admin, armed.id).unwrap();
+    store.import().arm(admin, armed.id).unwrap();
 }
 
 async fn audit(admin: &mut AdminClient, n: u32, prefix: Option<&str>) -> Vec<AuditEntry> {
@@ -123,12 +128,13 @@ async fn every_method_writes_audit() {
 
     // account.list masks Glyph ids.
     let accounts: Vec<AccountSummary> = admin.call_as(&Request::AccountList).await.unwrap();
-    assert_eq!(accounts.len(), 2);
+    assert_eq!(accounts.len(), 3);
     assert_eq!(accounts[0].masked_glyph_id, "***301");
     assert_eq!(accounts[0].import_state, ImportState::Staged);
     assert_eq!(accounts[1].import_state, ImportState::Never);
     let staged_id = accounts[0].id;
     let other_id = accounts[1].id;
+    let armed_id = accounts[2].id;
 
     // account.allow
     let allowed: AccountSummary = admin
@@ -217,15 +223,14 @@ async fn every_method_writes_audit() {
     );
     assert!(status.staged_rows.is_empty());
 
-    // import.arm and import.cancel.
-    let armed: ImportStatus = admin
-        .call_as(&Request::ImportArm(account(staged_id.0)))
+    // import.arm is refused: with no relay it would lock the account out.
+    let error = admin
+        .call(&Request::ImportArm(account(staged_id.0)))
         .await
-        .unwrap();
-    assert_eq!(armed.state, ImportState::Armed);
-    assert_eq!(last_audit(&mut admin).await.action, "import.arm");
+        .unwrap_err();
+    assert_eq!(error.rpc().unwrap().code, AdminError::INVALID_STATE);
     let cancelled: ImportStatus = admin
-        .call_as(&Request::ImportCancel(account(staged_id.0)))
+        .call_as(&Request::ImportCancel(account(armed_id.0)))
         .await
         .unwrap();
     assert_eq!(cancelled.state, ImportState::Imported);
@@ -253,18 +258,16 @@ async fn every_method_writes_audit() {
     assert!(!denied.allowed);
     assert_eq!(last_audit(&mut admin).await.action, "account.deny");
     let audit_before = audit(&mut admin, 1000, None).await.len();
-    for request in [
-        Request::ImportSkip(ImportSkipParams {
+    let error = admin
+        .call(&Request::ImportSkip(ImportSkipParams {
             account: AccountRef::Id(allowed.id),
             confirm: true,
-        }),
-        Request::ImportArm(account(allowed.id.0)),
-    ] {
-        let error = admin.call(&request).await.unwrap_err();
-        let rpc = error.rpc().unwrap();
-        assert_eq!(rpc.code, AdminError::INVALID_STATE, "{rpc}");
-        assert!(rpc.message.contains("denied"), "{rpc}");
-    }
+        }))
+        .await
+        .unwrap_err();
+    let rpc = error.rpc().unwrap();
+    assert_eq!(rpc.code, AdminError::INVALID_STATE, "{rpc}");
+    assert!(rpc.message.contains("denied"), "{rpc}");
     assert_eq!(audit(&mut admin, 1000, None).await.len(), audit_before);
 
     // Errors for unknown accounts and wrong states.
@@ -449,7 +452,6 @@ async fn every_method_writes_audit() {
     assert!(actions.ends_with(&[
         "import.apply.dry_run",
         "import.apply",
-        "import.arm",
         "import.cancel",
         "import.skip",
     ]));

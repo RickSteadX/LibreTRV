@@ -336,7 +336,7 @@ pub enum Request {
     #[serde(rename = "import.status")]
     ImportStatus(AccountParams),
     /// `import.arm`: relay the account's next login to the official servers and decode its
-    /// profile into staging only; returns [`ImportStatus`](crate::results::ImportStatus).
+    /// profile into staging only. trvd has no relay and refuses it.
     #[serde(rename = "import.arm")]
     ImportArm(AccountParams),
     /// `import.cancel`: disarm an armed re-import or discard staged rows; returns
