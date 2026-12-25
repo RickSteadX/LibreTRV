@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use libretrv_content::kiwi::Cell;
 use libretrv_content::tables::PaletteEntry;
-use libretrv_store::Store;
+use libretrv_store::{Store, WorldId};
 use libretrv_world::void_rescue::VoidRescue;
 use libretrv_world::{
     BlockCatalog, BlockPos, ClassCatalog, Position, Rotation, SessionId, WorldContent, WorldEvent,
@@ -64,17 +64,11 @@ fn player_below_world_is_restored() {
     assert!(rescues(&report(&mut t, 1, [90.5, -9.0, 10.5])).is_empty());
 }
 
-/// As captured, in the Cursed Skylands a fall is never rescued. A move reported below its kill
-/// plane at `y` -50 dies at once. Its hit is an effect's named by no one with the cause 4, and
-/// its dying effects face nowhere. The player comes back at its own arrival + 0.1.
-#[test]
-fn skylands_kill_plane_respawns() {
+/// A Cursed Skylands world of level 8.
+fn skylands() -> (Harness, WorldId) {
     use libretrv_world::worlds::adventure2::{SKYLANDS, WorldKey};
     use libretrv_world::worlds::{TierWorld, ZoneLevel};
-    use libretrv_world::{
-        AdventureGround, ColumnSet, ColumnTerrain, HitForm, HitKind, PlayerSeed, WorldFactory,
-        WorldSpec,
-    };
+    use libretrv_world::{AdventureGround, ColumnSet, ColumnTerrain, WorldFactory, WorldSpec};
     let key = WorldKey::of(SKYLANDS).unwrap();
     let made = TierWorld::adventure2(key, ZoneLevel::new(8).unwrap(), 7);
     let content = content();
@@ -95,6 +89,16 @@ fn skylands_kill_plane_respawns() {
     let world = (t.registry)
         .fixed_tier_world(&mut t.store, ZoneLevel::NOVICE)
         .unwrap();
+    (t, world)
+}
+
+/// As captured, in the Cursed Skylands a fall is never rescued. A move reported below its kill
+/// plane at `y` -50 dies at once. Its hit is an effect's named by no one with the cause 4, and
+/// its dying effects face nowhere. The player comes back at its own arrival + 0.1.
+#[test]
+fn skylands_kill_plane_respawns() {
+    use libretrv_world::{HitForm, HitKind, PlayerSeed};
+    let (mut t, world) = skylands();
     let t0 = Instant::now();
     t.registry.tick(t0);
     let seed = PlayerSeed::new(t.account("faller"));
@@ -163,6 +167,54 @@ fn skylands_kill_plane_respawns() {
         }
     }
     assert_eq!(back, Some(own));
+}
+
+/// A mob that falls off the Cursed Skylands' islands dies at the bottom, the kill of the player it
+/// was after.
+#[test]
+fn skylands_fall_kills_a_mob() {
+    use libretrv_world::{EntityId, HitKind, PlayerSeed};
+    let (mut t, world) = skylands();
+    let mut now = Instant::now();
+    t.registry.tick(now);
+    let seed = PlayerSeed::new(t.account("lurer"));
+    (t.registry.join(&mut t.store, world, SessionId(1), seed)).unwrap();
+    // Off the islands, with nothing under her or around her.
+    let ground = t.instance(world).adventure_ground().unwrap();
+    let [sx, sz] = ground.spawn_column();
+    let bare = |x: i32| {
+        let mut around = (-12..=12).flat_map(|dx| (-12..=12).map(move |dz| (x + dx, sz + dz)));
+        around.all(|(x, z)| ground.height(x, z) < 0)
+    };
+    let x = (sx..sx + 4_000).step_by(8).find(|&x| bare(x)).unwrap();
+    report(&mut t, 1, [x as f32, 100.0, sz as f32]);
+    let born = (t.registry)
+        .spawn_mobs(SessionId(1), mob("fae", 1_100.0), 1, now)
+        .unwrap();
+    let mob = to(&born.events, 1).iter().find_map(|event| match event {
+        WorldEvent::MobSpawned(shown) => Some(shown.entity),
+        _ => None,
+    });
+    let mut told = Vec::new();
+    for _ in 0..400 {
+        now += Duration::from_millis(40);
+        told.extend(to(&t.registry.tick(now), 1));
+    }
+    let deaths: Vec<_> = (told.iter())
+        .filter_map(|event| match event {
+            WorldEvent::MobHit {
+                mob,
+                attacker,
+                kind,
+                died: true,
+                ..
+            } => Some((*mob, *attacker, *kind)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deaths, [(mob.unwrap(), EntityId(0), HitKind::Trap)]);
+    let paid = |event: &WorldEvent| matches!(event, WorldEvent::ExperienceGained { .. });
+    assert!(told.iter().any(paid), "her kill");
 }
 
 /// The radiant grass and dirt (the install's `placeable/block/natural/` items).

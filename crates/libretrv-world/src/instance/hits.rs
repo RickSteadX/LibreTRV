@@ -1260,7 +1260,7 @@ impl Sim {
         if titan {
             self.leaving.push((now + tower.summons_leave(), id));
         }
-        let at = mind.ai.position(now);
+        let at = mind.ai.leaves_at(now);
         let pinata = mind.pinata.take();
         let thrown = pinata.is_some();
         if let Some(pinata) = pinata {
@@ -1275,6 +1275,40 @@ impl Sim {
             boss: mind.boss_of,
             pinata: thrown,
         });
+    }
+
+    /// The death at `now` of the mob `id`, which fell out of the world ([`Act::Fell`]): the kill of
+    /// the player it was after, or of the owner of the minion it was after, else no one's. It shows
+    /// as a hit from no one that takes all its health.
+    pub(crate) fn mob_falls(&mut self, id: EntityId, now: Instant) -> Vec<Outgoing> {
+        let Some(mind) = self.ents.brain.get(&id).filter(|mind| !mind.ai.dead()) else {
+            return Vec::new();
+        };
+        let (yaw, at) = (mind.ai.yaw(), mind.ai.position(now));
+        let after = mind.ai.target().map(|foe| root_of(&self.ents, foe));
+        let killer = after.and_then(|foe| self.player_of(foe));
+        let killer = killer.map(|(session, _)| session);
+        let amount = self.ents.vitals.get(&id).map_or(0.0, Vitals::now);
+        self.mob_dies(id, killer, now);
+        self.hear(id, Heard::Died { killer: NO_CASTER });
+        self.hear_near_death(id, now);
+        let event = WorldEvent::MobHit {
+            mob: id,
+            attacker: NO_CASTER,
+            kind: HitKind::Trap,
+            health_after: 0.0,
+            died: true,
+            provoked: false,
+            amount,
+            critical: false,
+            text: 0,
+            yaw,
+            stopped: Some(at),
+            form: HitForm::Direct,
+            owner: None,
+            creature: true,
+        };
+        self.to_all(&event)
     }
 
     /// Kills the live mob `id` at `now` for an admin, credited to the player of `killer` (`trvctl

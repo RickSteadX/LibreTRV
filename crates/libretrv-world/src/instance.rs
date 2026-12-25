@@ -4727,7 +4727,7 @@ impl Instance {
         };
         let roster = Roster::of(&run.dungeon, &self.content.data.tuning().dungeons);
         let ended = roster.boss.is_some_and(|at| self.runs.ended.contains(&at));
-        let (fell, next) = match run.room {
+        let (chest_at, next) = match run.room {
             // Once, after its boss spot's quest has ended (for a Pinnacle, its Titan's quest;
             // crate::skulls).
             Some(_) if self.runs.cleared.contains(&origin) || !ended => return Vec::new(),
@@ -4748,8 +4748,9 @@ impl Instance {
             {
                 return Vec::new();
             }
+            // Its chest stands where its boss was born, wherever that fell.
             None => match self.boss_fell(run.boss, now) {
-                Some(fell) => (fell, None),
+                Some(fell) => (roster.boss.map_or(fell, stand), None),
                 None => return Vec::new(),
             },
         };
@@ -4758,7 +4759,9 @@ impl Instance {
         let Some(run) = self.runs.runs.get(&origin) else {
             return Vec::new();
         };
-        let fell = quest_end.as_ref().map_or(fell, |(_, granted, _)| *granted);
+        let chest_at = quest_end
+            .as_ref()
+            .map_or(chest_at, |(_, granted, _)| *granted);
         let (traps, room, class) = (run.traps.clone(), run.room, run.dungeon.class);
         let run_chest = run.chest;
         let kit = run.dungeon.kit.name.clone();
@@ -4770,7 +4773,7 @@ impl Instance {
             None => quest_end.as_ref().and_then(|(name, ..)| name.clone()),
         };
         let chest = run.chest.chest_role();
-        let mut props = vec![(run.chest, fell, None)];
+        let mut props = vec![(run.chest, chest_at, None)];
         if let Some(room_run) = room_run {
             // A run's room: the portals of its clear (crate::pads::RoomRun::portals).
             let portals = room_run.portals.quest.iter();
@@ -4912,13 +4915,13 @@ impl Instance {
         cleared.flatten().collect()
     }
 
-    /// Where the boss `boss` fell, once it died: `None` while it lives, and for one taken away by
+    /// Where what the boss `boss` leaves lies, once it died: `None` while it lives, and for one taken away by
     /// an admin.
     pub(crate) fn boss_fell(&self, boss: Option<EntityId>, now: Instant) -> Option<[f32; 3]> {
         let boss = boss?;
         match self.sim.ents.brain.get(&boss) {
             Some(_) if !self.sim.ents.dead(boss) => None,
-            Some(mind) => Some(mind.ai.position(now)),
+            Some(mind) => Some(mind.ai.leaves_at(now)),
             // Gone since its death, or taken away by an admin (then no chest).
             None => {
                 let fallen = self.runs.fallen.iter().find(|(mob, _)| *mob == boss);
@@ -5806,7 +5809,8 @@ impl Sim {
     /// The mobs' part of the tick over `blocks` ([`Sim::summons_leave`], [`Sim::mob_born`]): every
     /// mob thinks in spawn order with the players where they are at the tick's start, then shots
     /// ([`Sim::mob_shot`]), removals and swings, as the brain store's two walks need. What it
-    /// tells goes after `events`; the mobs gone are given back, with where each was.
+    /// tells goes after `events`; the dead mobs gone are given back, with where what each leaves
+    /// lies ([`crate::mobs::Brain::leaves_at`]).
     fn tick_mobs(
         &mut self,
         blocks: &Blocks,
@@ -5944,6 +5948,7 @@ impl Sim {
         let mut hits = Vec::new();
         let mut shots = Vec::new();
         let mut fires = Vec::new();
+        let mut falls = Vec::new();
         // The state changes, for the delve f11 triggers (`Sim::hear_states`).
         let mut states = Vec::new();
         let surround = self.content.data.tuning().ai.surround_radius;
@@ -6106,6 +6111,10 @@ impl Sim {
                             silent: false,
                         }
                     }
+                    Act::Fell => {
+                        falls.push(entity);
+                        continue;
+                    }
                     // Home, it heals by its `HealingState`: twice its most on
                     // HealthRegen.
                     Act::Home => {
@@ -6151,6 +6160,9 @@ impl Sim {
             }
         }
         told.iter().for_each(|event| self.tell(event, events));
+        for mob in falls {
+            events.extend(self.mob_falls(mob, now));
+        }
         // What their states reached since (crate::mobs's `played`).
         events.extend(self.play_mobs(blocks, now));
         for shot in shots {
@@ -6183,11 +6195,12 @@ impl Sim {
             .map(|(&id, _)| id)
             .collect();
         for mob in due {
+            let left = (self.ents.brain.get(&mob)).map(|mind| mind.ai.leaves_at(now));
             let Some(position) = self.remove_mob(mob, now) else {
                 continue;
             };
             removed.push(WorldEvent::MobRemoved { mob, position });
-            fallen.push((mob, position));
+            fallen.push((mob, left.unwrap_or(position)));
         }
         (removed.iter()).for_each(|event| self.tell(event, events));
         for (mob, target, power) in hits {

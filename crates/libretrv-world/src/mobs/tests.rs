@@ -412,10 +412,10 @@ impl Terrain for Island {
     }
 }
 
-/// A mob that walked off an island, and a boss that ran off it after its target, are back where
-/// they were born, and heal there.
+/// A mob that walked off an island, and a boss that ran off it after its target, fall out of the
+/// world, and what they leave lies where they were born.
 #[test]
-fn mob_off_an_island_comes_back() {
+fn mob_off_an_island_falls_out() {
     let start = Instant::now();
     let at = [1.5, 85.0, 0.5];
     let mut walker = brain(at, start);
@@ -423,14 +423,20 @@ fn mob_off_an_island_comes_back() {
     let mut boss = boss(at, start);
     let away = [(PLAYER, [12.5, 85.0, 0.5])];
     run_on(&mut boss, start, 2.0, &away, &Island);
-    for (mob, from) in [(&mut walker, start), (&mut boss, start + TICK * 50)] {
-        let acts = run_on(mob, from, 12.0, &[], &Island);
-        let fell = positions(&acts).iter().any(|at| at[1] < 1.0);
-        assert!(fell, "{acts:?}");
-        let home = acts.iter().filter(|(_, act)| *act == Act::Home);
-        assert_eq!(home.count(), 1);
-        assert_eq!(mob.position(from + Duration::from_secs(12)), at);
-        assert_eq!(mob.state, State::Heal);
+    for (mob, from, players) in [
+        (&mut walker, start, &[][..]),
+        (&mut boss, start + TICK * 50, &away[..]),
+    ] {
+        let mut now = from;
+        let told = std::iter::repeat_with(|| {
+            now += TICK;
+            mob.think(now, players, &Island)
+        });
+        let ticks = told.take(300).take_while(|acts| !acts.contains(&Act::Fell));
+        assert!(ticks.count() < 300, "it reaches the bottom");
+        assert!(mob.position(now)[1] < 1.0);
+        mob.die(now);
+        assert_eq!(mob.leaves_at(now), at);
     }
 }
 
