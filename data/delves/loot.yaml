@@ -74,9 +74,8 @@ crystal:
     - {chance: [0.001, 0.0015, 0.002], from: 13, pity: 50}
     - {chance: [0.0001, 0.00015, 0.00002], from: 13, pity: 750}
 
-# A path kill's and a boss's trophy: its prefab's `<mob>trophy` tag gives the trophy whose name is
-# the tag's stem (`bonebladetrophy` -> placeable/deco/trophy_boneblade), or the map's. The rule is
-# confirmed for the boneblade alone.
+# A path kill's and a boss's trophy: its prefab's trophy tag gives data/loot_tags.yaml's item, the map's, or
+# the trophy whose name is the tag's stem. The row's own chance counts toward these.
 trophies:
   path: 0.3                 # chosen here from seen 2 of 630 kills
   boss: 5.0                 # loot_tags.yaml's Titan rate (0 of 10)

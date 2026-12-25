@@ -29,9 +29,22 @@ lairchest:
   # The Cursed Skylands' E.G.G. Fragment (text: "found rarely from Dungeons in the Cursed
   # Skylands"). It drops from quest chests at level 8; the half chance is a guess.
   - {table: LootTable_World_Curselands, chance: 50, items: {item/dragon/egg/atmos_notrade_fragment: [1, 1]}}
+  # The dungeons the texts name: the Runic Key Fragment "by defeating dungeons in the highest difficulty worlds" (an
+  # invader's summon asks 3), the Puffed fragment "rarely from Dungeons in Candoria", Salty Trash "rarely from
+  # Dungeons in the Fae Forest" (55 a Bin Chicken's meal), the Phoenix Mote "rarely in the Sundered Uplands from
+  # bosses, invaders and dungeons". The rates are guesses.
+  - {zones: [15, 15], items: {item/crafting/runekeyfragment: [1, 1]}}
+  - {biomes: [candy], chance: 5, items: {item/dragon/egg/dragonlong_marshmallow_fragment_notrade: [1, 1]}}
+  - {biomes: [fae], chance: 15, items: {item/crafting/ggj_seatrash: [2, 5]}}
+  - {biomes: [giantlands], chance: 10, items: {item/crafting/solarion_phoenixmote: [1, 1]}}
 dungeonchest:
   - {zones: [4, 15], items: {item/lootbox/gearcrafting: [2, 3]}}  # Seen 2; wiki "at least 1" at Uber 9
   - {zones: [4, 15], gem_box: [1, 2]}                             # Seen 1; wiki "a variable number"
+  # As the lairs', oftener.
+  - {zones: [15, 15], items: {item/crafting/runekeyfragment: [2, 3]}}
+  - {biomes: [candy], chance: 15, items: {item/dragon/egg/dragonlong_marshmallow_fragment_notrade: [1, 1]}}
+  - {biomes: [fae], chance: 30, items: {item/crafting/ggj_seatrash: [3, 8]}}
+  - {biomes: [giantlands], chance: 25, items: {item/crafting/solarion_phoenixmote: [1, 1]}}
 # A large chest's beside dungeonchest (0xD4: chest_quest_standard_large, the egg chests and the Snowfest chest
 # carry largechest).
 largechest:
@@ -105,7 +118,11 @@ waterdragonfragment:   # Deep Sea Dragon Egg Fragment; Uber 3 one, 4 to 6 two
 # A mob's drops, rolled for its killer and each player near it: Glim, and its family's material.
 # Mushroom men give mushroom chunks, skeletons bones, bugs bug goo, robots robot parts, candy mobs
 # cupcakes and fae faerie dust. The 8 % is a guess.
-commondrop_npc: [{chance: 17, items: {item/crafting/warpseed: [1, 1]}}]
+commondrop_npc:
+  - {chance: 17, items: {item/crafting/warpseed: [1, 1]}}
+  # The Treasure Isles' creatures: "common loot by defeating enemies" (Trovesaurus); seen at Uber 5. The
+  # families' rate.
+  - {biomes: [pirate, flood_isletreasure, flood_ocean], chance: 8, items: {item/crafting/seashell: [1, 1]}}
 mushroomman: [{items: {item/crafting/mushroomparts: [2, 2]}}]
 # The gem worlds' mana mobs, each by its prefab's own tag. The Drowned World's moray gives 2
 # Crystallized Aquatic Mana; the rate is a guess. The Skylands' diatryma gives 2 to 8 Crystallized
@@ -134,7 +151,57 @@ worldboss:
   - {table: LootTable_World_Curselands, chance: 50, items: {item/dragon/egg/atmos_notrade_fragment: [1, 1]}}
 skeleton: [{chance: 8, items: {item/crafting/bones: [1, 1]}}]
 bug: [{chance: 8, items: {item/crafting/buggoo: [1, 2]}}]
-robot: [{chance: 8, items: {item/crafting/robotparts: [1, 2]}}]
+# A robot's Kami Dragon Egg Fragment: its text, "obtained rarely from robots" (no tag of its own).
+robot:
+  - {chance: 8, items: {item/crafting/robotparts: [1, 2]}}
+  - {chance: 1, items: {item/dragon/egg/mechshadow_notrade_fragment_new: [1, 1]}}
+plasmium: [{chance: 8, items: {item/crafting/plasmium: [1, 2]}}]   # The Neon City's robots; seen in the captures
+# The egg fragments of a kind of creature, each with its own tag; 100 make an egg. The texts and the wiki: rarely
+# from bees, dinosaurs, the Dragonfire Peaks' creatures and spiders, and from the elite world bosses. The rates are
+# guesses (none fell in 163 kills nor from 28 Radiant Giants).
+beecatdragonfragment: [{chance: 1, items: {item/dragon/egg/beecat_notrade_fragment: [1, 1]}}]
+jungledragonfragment: [{chance: 1, items: {item/dragon/egg/green_notrade_fragment_new: [1, 1]}}]
+lavadragonfragment: [{chance: 1, items: {item/dragon/egg/lava_notrade_fragment: [1, 1]}}]
+spiderdragonfragment: [{chance: 1, items: {item/dragon/egg/spider_notrade_fragment_new: [1, 1]}}]
+constellation_dragon_fragment: [{chance: 5, items: {item/dragon/egg/constellations_notrade_fragment_new: [1, 1]}}]
+# The invaders' (wiki): the Shadow and Ice Giants' Eye of Q'bthulhu, "common", their Tentacle, "uncommon", and the
+# Shadow Giant's Pearl of Wisdom, "rare"; the Ice Giant's Winter Chest and the heckbugs' Skittering Heart Box,
+# "common"; the Turkeytopia turkey's box, "uncommon", and mounts, "rare"; the Ladybug Invader's. The rates are guesses.
+shadowgiant:
+  - {chance: 50, items: {item/crafting/eye: [1, 1]}}
+  - {chance: 13, items: {item/crafting/tentacle: [1, 1]}}
+  - {chance: 2, items: {item/crafting/pearl: [1, 1]}}
+icegiantinvader: [{chance: 50, items: {item/lootbox/adventure/icegiant: [1, 1]}}]
+event_hellbug_2020: &heartbox [{chance: 50, items: {item/lootbox/adventure/vday_2016: [1, 1]}}]
+hellbug_shadow: *heartbox
+shadowturkeyinvader:
+  - {chance: 13, items: {item/lootbox/holiday/thanksgiving2016: [1, 1]}}
+  - {chance: 1, one: true, items: {item/mount/ball_thanksgiving_turkey: [1, 1], item/magrider/thanksgiving_turkey: [1, 1]}}
+ladybuginvader:
+  - {chance: 13, one: true, items: {equipment/helm_ladybug: [1, 1], equipment/helm_ladybug_shadow: [1, 1]}}
+  - {chance: 1, items: {item/wings/ladybug: [1, 1]}}
+# The Depths' invaders a rune key summons: "guaranteed to drop a Depths Core" (their summons' text).
+invader_depths_all_npc_drop: [{items: {item/crafting/deep_core: [1, 1]}}]
+# The Sundered Uplands' creatures' Phoenix Mote (tags), and what their empowered ones leave: the fragments' texts,
+# "by defeating Empowered Devourers and Empowered Threshers" and "Empowered Irradiant Sky Admirals". The rates are
+# guesses.
+phoenixmote_low: [{chance: 0.5, items: {item/crafting/solarion_phoenixmote: [1, 1]}}]
+phoenixmote: [{chance: 10, items: {item/crafting/solarion_phoenixmote: [1, 1]}}]
+phoenixmote_boss: [{chance: 25, items: {item/crafting/solarion_phoenixmote: [1, 1]}}]
+empowered_ashen_loot_tag: [{items: {item/dragon/egg/dragonserpent_ashen_fragment_notrade: [1, 1]}}]
+empowered_irradiant_loot_tag: [{items: {item/dragon/egg/dragon_sunseeker_fragment_notrade: [1, 1]}}]
+giantlandstrophy_empowered_hellbugashen: [{chance: 5, items: {placeable/deco/giantlands/deco_trophy_giantlands_emp_hellbug_ashen: [1, 1]}}]
+giantlandstrophy_empowered_admiral: [{chance: 5, items: {placeable/deco/giantlands/deco_trophy_giantlands_emp_giant_radiant_admiral: [1, 1]}}]
+# Their fragments donated: "for Ashen Caches", "for Cloudy Caches" (25 a donation, the recipes); the Sundercharge
+# Crystals' "variable amount of Sundered Uplands Caches". The counts are guesses. The Grubchew's text: Ashfern
+# Sporelings "occasionally" from the Ashen creatures.
+empowered_donation_ashen: [{items: {item/lootbox/giantlands_resource_ashen: [5, 10]}}]
+empowered_donation_radiant: [{items: {item/lootbox/giantlands_resource_irradiant: [5, 10]}}]
+donation_giantlands_lootbox: [{items: {item/lootbox/giantlands: [1, 3]}}]
+gl_random_ashen_bonus: [{chance: 20, items: {item/crafting/gl_ashen_fern: [1, 2]}}]
+# The Forbidden Spires' dragon ogres and jade creatures (wiki: rare); the rate is a guess.
+phoenixfeather: [{chance: 2, items: {item/phoenixfeather: [1, 1]}}]
+dragonscaleblue: [{chance: 2, items: {item/dragonscale_blue: [1, 1]}}]
 candynpc: [{chance: 8, items: {item/crafting/cupcake: [1, 1]}}]
 fae: [{chance: 8, items: {item/crafting/faeriedust: [1, 1]}}]
 # The Sky Realm's (the Radiant Ruins capture, one player).
@@ -143,8 +210,27 @@ harvestingradiantprism: [{items: {item/crafting/radiantshard: [1, 1]}},
 radiantgiant: [{items: {item/crafting/radiantshard: [18, 24]}, step: 2},
                {chance: 18, items: {item/lootbox/radiant: [1, 1]}}]
 radiantgianttrophy: [{chance: 1, items: {placeable/deco/trophy_giant_radiant: [1, 1]}}]
-# On 875 mobs and on both chests, from Uber 5 (zone 8), with no seen basis.
+# Every creature's and both chests' rare drops. The vaults and gem boxes, from Uber 5 (zone 8), have no seen basis.
+# An adventure box: "all adventure boxes could drop rarely from any monster" (wiki, Phoenix Adventurer's
+# Chest); seen, one Spire Spirits box in some 200 rolls. The talismans' worlds are their texts' ("Found very rarely
+# in Pure Midnight (11) and higher adventure worlds"), one a mount; their rates are guesses. Thursday doubles both
+# (data/loot.yaml daily_bonus).
 raredrop:
+  - chance: 0.5
+    one: true
+    items: {item/lootbox/adventure/budgie: [1, 1], item/lootbox/adventure/cookiephant: [1, 1],
+            item/lootbox/adventure/dragonkami: [1, 1], item/lootbox/adventure/earthdragon: [1, 1],
+            item/lootbox/adventure/eggster: [1, 1], item/lootbox/adventure/icegiant: [1, 1],
+            item/lootbox/adventure/iguana: [1, 1], item/lootbox/adventure/manta: [1, 1],
+            item/lootbox/adventure/panda: [1, 1], item/lootbox/adventure/phoenix: [1, 1],
+            item/lootbox/adventure/spider: [1, 1], item/lootbox/adventure/spires_01: [1, 1],
+            item/lootbox/adventure/sushi: [1, 1]}
+  - {chance: 0.1, items: {item/crafting/talisman_llama: [1, 1]}}
+  - {zones: [0, 10], chance: 0.2, one: true, items: {item/crafting/talisman_corgi: [1, 1], item/crafting/talisman_cat: [1, 1]}}
+  - {zones: [11, 15], chance: 0.2, one: true, items: {item/crafting/talisman_panda: [1, 1],
+     item/crafting/talisman_rat: [1, 1], item/crafting/talisman_shmeep: [1, 1]}}
+  - {zones: [12, 15], chance: 0.1, items: {item/crafting/talisman_centaur: [1, 1]}}
+  - {table: LootTable_World_Curselands, chance: 0.2, items: {item/crafting/talisman_griffon: [1, 1]}}
   - {zones: [8, 15], chance: 1, items: {item/lootbox/gearcrafting: [1, 1]}}
   - {zones: [8, 15], chance: 1, gem_box: [1, 1]}
 # A gearcraft's progression leaf (libretrv_world::gearcraft). The item text says
@@ -197,6 +283,302 @@ shadowtitan_hydra_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_hydra_
 shadowtitan_dreadnought_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_dreadnought_darknik: [1, 1]}}]
 moontitan_luna_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_luna: [1, 1]}}]
 hydrasnektrophy: [{chance: 5, items: {placeable/deco/trophy_hydrasnek: [1, 1]}}]
+# Every creature's wall trophy, by its prefab's trophy tag: "drops very rarely from monsters" (wiki, Wall
+# Trophy), a boss's oftener. 0.3 % is the Delves' (seen 2 in 630 kills), a boss's 5 % the Titans'. The items'
+# text: a trophy composted gives the souls Martial Arts needs.
+archeosaurusbasictrophy: [{chance: 0.3, items: {placeable/deco/trophy_archeosaurus_basic: [1, 1]}}]
+balefiredragontrophy: [{chance: 0.3, items: {placeable/deco/trophy_dragon_balefire: [1, 1]}}]
+balekingpurpletrophy: [{chance: 5, items: {placeable/deco/trophy_baleking_purple: [1, 1]}}]
+balekingtrophy: [{chance: 5, items: {placeable/deco/trophy_baleking: [1, 1]}}]
+batbooktrophy: [{chance: 0.3, items: {placeable/deco/trophy_bat_book: [1, 1]}}]
+batshadowtrophy: [{chance: 0.3, items: {placeable/deco/trophy_bat_shadow: [1, 1]}}]
+battrophy: [{chance: 0.3, items: {placeable/deco/trophy_bat: [1, 1]}}]
+beeshadowshoottrophy: [{chance: 0.3, items: {placeable/deco/trophy_bee_shadowshoot: [1, 1]}}]
+beeshadowtrophy: [{chance: 0.3, items: {placeable/deco/trophy_bee_shadow: [1, 1]}}]
+beetlejadetrophy: [{chance: 0.3, items: {placeable/deco/trophy_beetle_jade: [1, 1]}}]
+beetlesabretoothtrophy: [{chance: 0.3, items: {placeable/deco/trophy_beetle_sabretooth: [1, 1]}}]
+beetleshadowtrophy: [{chance: 0.3, items: {placeable/deco/trophy_beetle_shadow: [1, 1]}}]
+beetrophy: [{chance: 0.3, items: {placeable/deco/trophy_bee: [1, 1]}}]
+biped_bunfest_smasher_trophy: [{chance: 0.3, items: {placeable/deco/trophy_biped_bunfest_smasher: [1, 1]}}]
+biped_bunfest_thrower_trophy: [{chance: 0.3, items: {placeable/deco/trophy_biped_bunfest_thrower: [1, 1]}}]
+bipedshadowarmored01trophy: [{chance: 0.3, items: {placeable/deco/trophy_biped_shadow_armored_01: [1, 1]}}]
+blastflowergreentrophy: [{chance: 0.3, items: {placeable/deco/trophy_blastflower_greencave: [1, 1]}}]
+blastflowerorangetrophy: [{chance: 0.3, items: {placeable/deco/trophy_blastflower_orangecave: [1, 1]}}]
+blastflowerpurpletrophy: [{chance: 0.3, items: {placeable/deco/trophy_blastflower_purplecave: [1, 1]}}]
+bluepopmantrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_bipedm_popmanblue: [1, 1]}}]
+bonebladetrophy: [{chance: 0.3, items: {placeable/deco/trophy_boneblade: [1, 1]}}]
+bunfestclamtrophy: [{chance: 0.3, items: {placeable/deco/trophy_bunfestclam: [1, 1]}}]
+bunfestpinfaetrophy: [{chance: 0.3, items: {placeable/deco/trophy_bunfestpinfae: [1, 1]}}]
+cactuskingtrophy: [{chance: 0.3, items: {placeable/deco/trophy_cactus_king: [1, 1]}}]
+cactusmantrophy: [{chance: 0.3, items: {placeable/deco/trophy_cactus_man: [1, 1]}}]
+candybeetletrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_beetle: [1, 1]}}]
+candycornettrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_bee: [1, 1]}}]
+cannonbotbipedtrophy: [{chance: 0.3, items: {placeable/deco/trophy_robot_03: [1, 1]}}]
+cannonbotbipedtrophyamperium: [{chance: 0.3, items: {placeable/deco/trophy_robot_cannon_biped_amperium: [1, 1]}}]
+cannonbottrophy: [{chance: 0.3, items: {placeable/deco/trophy_robot: [1, 1]}}]
+cannonbottrophy_mana: [{chance: 0.3, items: {placeable/deco/trophy_manacreature_colorless: [1, 1]}}]
+castle_catastra_biped_tail_cat_caster_trophy: [{chance: 0.3, items: {placeable/deco/trophy_biped_tail_cat_caster: [1, 1]}}]
+castle_catastra_biped_tail_cat_reaper_trophy: [{chance: 0.3, items: {placeable/deco/trophy_biped_tail_cat_reaper: [1, 1]}}]
+castle_catastra_cat_skeleton_trophy: [{chance: 0.3, items: {placeable/deco/trophy_cat_skeleton: [1, 1]}}]
+castle_catastra_crab_catskull_trophy: [{chance: 0.3, items: {placeable/deco/trophy_crab_catskull: [1, 1]}}]
+castle_catastra_floateye_catskull_trophy: [{chance: 0.3, items: {placeable/deco/trophy_floateye_catskull: [1, 1]}}]
+castle_catastra_generic_cat_caster_boss_trophy: [{chance: 5, items: {placeable/deco/trophy_castle_catastrophe_cat_caster_boss: [1, 1]}}]
+castle_catastra_nautilus_catskull_trophy: [{chance: 0.3, items: {placeable/deco/trophy_nautilus_catskull: [1, 1]}}]
+castle_catastra_soulthief_balefire_trophy: [{chance: 0.3, items: {placeable/deco/trophy_soulthief_balefire: [1, 1]}}]
+caterpillartentacletrophy: [{chance: 0.3, items: {placeable/deco/trophy_caterpillar_tentacle: [1, 1]}}]
+caterpillartrophy: [{chance: 0.3, items: {placeable/deco/trophy_caterpillar: [1, 1]}}]
+cavebeetletrophy: [{chance: 0.3, items: {placeable/deco/trophy_beetle_02: [1, 1]}}]
+caveshroomantrophy: [{chance: 0.3, items: {placeable/deco/trophy_shroomandark: [1, 1]}}]
+crabbluetrophy: [{chance: 0.3, items: {placeable/deco/trophy_crab_blue: [1, 1]}}]
+crabdeserttrophy: [{chance: 0.3, items: {placeable/deco/trophy_crab_desert: [1, 1]}}]
+crabshadowkingtrophy: [{chance: 0.3, items: {placeable/deco/trophy_crab_shadowking: [1, 1]}}]
+crabshadowtrophy: [{chance: 0.3, items: {placeable/deco/trophy_crab_shadow: [1, 1]}}]
+crabtrophy: [{chance: 0.3, items: {placeable/deco/trophy_crab: [1, 1]}}]
+crabtrophyamperium: [{chance: 0.3, items: {placeable/deco/trophy_crab_amplauncher: [1, 1]}}]
+crystalspidertrophy: [{chance: 0.3, items: {placeable/deco/trophy_crystalspider: [1, 1]}}]
+cyberdronetrophy: [{chance: 0.3, items: {placeable/deco/trophy_robot_02: [1, 1]}}]
+cyberdronetrophyamperium: [{chance: 0.3, items: {placeable/deco/trophy_bee_amperiumdrone: [1, 1]}}]
+darkfaefwarriortrophy: [{chance: 0.3, items: {placeable/deco/trophy_dfaefewar: [1, 1]}}]
+darkfaeroguetrophy: [{chance: 0.3, items: {placeable/deco/trophy_dfaeferog: [1, 1]}}]
+deathknighttrophy: [{chance: 0.3, items: {placeable/deco/trophy_deathknight: [1, 1]}}]
+dfaekingtrophy: [{chance: 0.3, items: {placeable/deco/trophy_dfaeking: [1, 1]}}]
+dfaemcastertrophy: [{chance: 0.3, items: {placeable/deco/trophy_dfaemacast: [1, 1]}}]
+dfaemwarriortrophy: [{chance: 0.3, items: {placeable/deco/trophy_dfaemawar: [1, 1]}}]
+dfaequeentrophy: [{chance: 0.3, items: {placeable/deco/trophy_dfaequeen: [1, 1]}}]
+diatrymabasictrophy: [{chance: 0.3, items: {placeable/deco/trophy_diatryma_basic: [1, 1]}}]
+diatrymabasictrophy_mana: [{chance: 0.3, items: {placeable/deco/trophy_manacreature_air: [1, 1]}}]
+dimetrodonbasictrophy: [{chance: 0.3, items: {placeable/deco/trophy_dimetrodon_basic: [1, 1]}}]
+dragonflyjadetrophy: [{chance: 0.3, items: {placeable/deco/trophy_dragonfly_jade: [1, 1]}}]
+dragonibluetrophy: [{chance: 0.3, items: {placeable/deco/trophy_dragoni_blue: [1, 1]}}]
+dragonigreentrophy: [{chance: 0.3, items: {placeable/deco/trophy_dragoni_green: [1, 1]}}]
+dragonipurpletrophy: [{chance: 0.3, items: {placeable/deco/trophy_dragoni_purple: [1, 1]}}]
+dragoniredtrophy: [{chance: 0.3, items: {placeable/deco/trophy_dragoni_red: [1, 1]}}]
+dragonwhelptrophy: [{chance: 0.3, items: {placeable/deco/trophy_dwhelp: [1, 1]}}]
+egyptianskeletontrophy: [{chance: 0.3, items: {placeable/deco/trophy_skeleton_emperor: [1, 1]}}]
+emberdraketrophy: [{chance: 0.3, items: {placeable/deco/trophy_drake: [1, 1]}}]
+faespidertrophy: [{chance: 0.3, items: {placeable/deco/trophy_faespider: [1, 1]}}]
+faewingtrophy: [{chance: 0.3, items: {placeable/deco/trophy_faewing: [1, 1]}}]
+firebugtrophy: [{chance: 0.3, items: {placeable/deco/trophy_lavabeetle: [1, 1]}}]
+fireflytrophy: [{chance: 0.3, items: {placeable/deco/trophy_firefly: [1, 1]}}]
+floateyepumpkintrophy: [{chance: 0.3, items: {placeable/deco/trophy_floateye_pumpkin: [1, 1]}}]
+foxspirit_manabeast_water_trophy: [{chance: 0.3, items: {placeable/deco/trophy_manabeast_water: [1, 1]}}]
+foxspiritsmokytrophy: [{chance: 0.3, items: {placeable/deco/trophy_foxspirit_smoky: [1, 1]}}]
+fruitbattrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_bat: [1, 1]}}]
+giant_wolf_alpha_trophy: [{chance: 0.3, items: {placeable/deco/events/august2022/trophy_giant_shadow_alpha: [1, 1]}}]
+giantlandstrophy_airfishradiant: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_airfish_radiant: [1, 1]}}]
+giantlandstrophy_beetleashen: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_beetle_ashen: [1, 1]}}]
+giantlandstrophy_bipedgiantashenbasic: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_biped_giant_ashen_basic: [1, 1]}}]
+giantlandstrophy_bipedgiantashencaster: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_biped_giant_ashen_caster: [1, 1]}}]
+giantlandstrophy_blastflowerashen: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_blastflower_ashen: [1, 1]}}]
+giantlandstrophy_bootradiant: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_boot_radiant: [1, 1]}}]
+giantlandstrophy_caterpillarashen: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_caterpillar_ashen: [1, 1]}}]
+giantlandstrophy_clamashen: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_clam_ashen: [1, 1]}}]
+giantlandstrophy_crabashen: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_crab_ashen: [1, 1]}}]
+giantlandstrophy_empowered_caterpillarashen: [{chance: 5, items: {placeable/deco/giantlands/deco_trophy_giantlands_emp_caterpillar_ashen: [1, 1]}}]
+giantlandstrophy_giantradiantadmiral: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_giant_radiant_admiral: [1, 1]}}]
+giantlandstrophy_golemradiant: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_golem_radiant: [1, 1]}}]
+giantlandstrophy_hellbugashen: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_hellbug_ashen: [1, 1]}}]
+giantlandstrophy_lobberradiantairmine: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_lobber_radiant_airmine: [1, 1]}}]
+giantlandstrophy_pentapod_radiant: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_pentapod_radiant: [1, 1]}}]
+giantlandstrophy_robotcannonbipedradiant: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_robot_cannon_biped_radiant: [1, 1]}}]
+giantlandstrophy_tripodradiant: [{chance: 0.3, items: {placeable/deco/giantlands/deco_trophy_giantlands_tripod_radiant: [1, 1]}}]
+giantterracottatrophy: [{chance: 0.3, items: {placeable/deco/trophy_giant_terracotta: [1, 1]}}]
+gilatrophy: [{chance: 0.3, items: {placeable/deco/trophy_gila: [1, 1]}}]
+gingerbreadcultisttrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_bipedm_gingerbreadcultist: [1, 1]}}]
+gingerbreadmantrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_bipedm_gingerbreadman: [1, 1]}}]
+gloomwingtrophy: [{chance: 0.3, items: {placeable/deco/trophy_gloomwing: [1, 1]}}]
+goldenbeetletrophy: [{chance: 0.3, items: {placeable/deco/trophy_beetlegold: [1, 1]}}]
+golem_depths_water_trophy: [{chance: 5, items: {placeable/deco/depths/deco_trophy_golem_depths_water: [1, 1]}}]
+golem_qbthulhu_trophy: [{chance: 0.3, items: {placeable/deco/trophy_golem_qbthulhu: [1, 1]}}]
+golemtrophyamperium: [{chance: 0.3, items: {placeable/deco/trophy_golem_ampcannon: [1, 1]}}]
+griffonshadowtrophy: [{chance: 0.3, items: {placeable/deco/trophy_griffon_shadow: [1, 1]}}]
+gummywormLtrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_caterpillar: [1, 1]}}]
+hellbug_manabeast_opal_trophy: [{chance: 0.3, items: {placeable/deco/trophy_manabeast_opal: [1, 1]}}]
+icebeetletrophy: [{chance: 0.3, items: {placeable/deco/trophy_icebeetle: [1, 1]}}]
+icecreammantrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_bipedm_icecreamman: [1, 1]}}]
+icecreampriesttrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_bipedm_icecreampriest: [1, 1]}}]
+icedragontrophy: [{chance: 0.3, items: {placeable/deco/trophy_dragon_ice: [1, 1]}}]
+icegiantkingtrophy: [{chance: 5, items: {placeable/deco/trophy_giant_ice_king: [1, 1]}}]
+icegianttrophy: [{chance: 0.3, items: {placeable/deco/trophy_giant_ice: [1, 1]}}]
+iguanatrophy: [{chance: 0.3, items: {placeable/deco/trophy_iguana_green: [1, 1]}}]
+jellyfish_depths_fire_trophy: [{chance: 5, items: {placeable/deco/depths/deco_trophy_jellyfish_depths_fire: [1, 1]}}]
+ladybugtrophy: [{chance: 0.3, items: {placeable/deco/trophy_ladybug: [1, 1]}}]
+lavacrabtrophy: [{chance: 0.3, items: {placeable/deco/trophy_lavacrab: [1, 1]}}]
+lavamantrophy: [{chance: 0.3, items: {placeable/deco/trophy_lavaman: [1, 1]}}]
+licoricelashertrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_pplant: [1, 1]}}]
+lunacassandratrophy: [{chance: 5, items: {placeable/deco/trophy_luna_cassandra: [1, 1]}}]
+magmadraktrophy: [{chance: 0.3, items: {placeable/deco/trophy_magmadrak: [1, 1]}}]
+magmitotrophy: [{chance: 0.3, items: {placeable/deco/trophy_magmito: [1, 1]}}]
+manta_depths_air_trophy: [{chance: 5, items: {placeable/deco/depths/deco_trophy_manta_depths_air: [1, 1]}}]
+march2024_caterpillar_lucky_trophy: [{chance: 0.3, items: {placeable/deco/events/2024/deco_trophy_mar2024_caterpillar_lucky: [1, 1]}}]
+march2024_moray_lucky_trophy: [{chance: 0.3, items: {placeable/deco/events/2024/deco_trophy_mar2024_moray_lucky: [1, 1]}}]
+minebottrophy: [{chance: 0.3, items: {placeable/deco/trophy_golem_minebot: [1, 1]}}]
+minerdrudgetrophy: [{chance: 0.3, items: {placeable/deco/trophy_miner_drudge: [1, 1]}}]
+minerforemantrophy: [{chance: 0.3, items: {placeable/deco/trophy_miner_foreman: [1, 1]}}]
+muffinkingtrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_bipedm_muffinking: [1, 1]}}]
+muffinmakertrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_cupcakecatapult: [1, 1]}}]
+muffinmantrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_bipedm_muffinman: [1, 1]}}]
+phoenix_manabeast_air_trophy: [{chance: 0.3, items: {placeable/deco/trophy_manabeast_air: [1, 1]}}]
+pinatagodtrojantrophy: [{chance: 5, items: {placeable/deco/trophy_pinatagod_trojan: [1, 1]}}]
+piratecannoneertrophy: [{chance: 0.3, items: {placeable/deco/trophy_pirate_cannoneer: [1, 1]}}]
+piratecaptaintrophy: [{chance: 0.3, items: {placeable/deco/trophy_pirate_captain: [1, 1]}}]
+piratemeleetrophy: [{chance: 0.3, items: {placeable/deco/trophy_pirate_melee: [1, 1]}}]
+pirateundeadcannoneertrophy: [{chance: 0.3, items: {placeable/deco/trophy_pirate_undead_cannoneer: [1, 1]}}]
+pirateundeadcaptaintrophy: [{chance: 0.3, items: {placeable/deco/trophy_pirate_undead_captain: [1, 1]}}]
+pirateundeadmeleetrophy: [{chance: 0.3, items: {placeable/deco/trophy_pirate_undead_melee: [1, 1]}}]
+pitcherplanttrophy: [{chance: 0.3, items: {placeable/deco/trophy_pplant: [1, 1]}}]
+plasmablack_boss_trophy: [{chance: 5, items: {placeable/deco/trophy_pirate_plasmablack_boss: [1, 1]}}]
+plasmablue_boss_trophy: [{chance: 5, items: {placeable/deco/trophy_pirate_plasmablue_boss: [1, 1]}}]
+plasmagreen_boss_trophy: [{chance: 5, items: {placeable/deco/trophy_pirate_plasmagreen_boss: [1, 1]}}]
+plasmared_boss_trophy: [{chance: 5, items: {placeable/deco/trophy_pirate_plasmared_boss: [1, 1]}}]
+polarwormtrophy: [{chance: 0.3, items: {placeable/deco/trophy_polarworm: [1, 1]}}]
+prophetkikaijutrophy: [{chance: 5, items: {placeable/deco/trophy_prophet_kikaiju: [1, 1]}}]
+punchbotshadowtrophy: [{chance: 0.3, items: {placeable/deco/trophy_punchbotshadow: [1, 1]}}]
+punchbottrophy: [{chance: 0.3, items: {placeable/deco/trophy_punchbot: [1, 1]}}]
+punchbottrophyamperium: [{chance: 0.3, items: {placeable/deco/trophy_punchbot_amperium: [1, 1]}}]
+punchbottrophyamperiumboss: [{chance: 5, items: {placeable/deco/trophy_punchbot_amperium_boss: [1, 1]}}]
+punchcaketrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_punchcake: [1, 1]}}]
+quetzalcoatlusbasictrophy: [{chance: 0.3, items: {placeable/deco/trophy_quetzalcoatlus_basic: [1, 1]}}]
+quetzalcoatlustrophyamperium: [{chance: 0.3, items: {placeable/deco/trophy_quetzalcoatlus_amperium: [1, 1]}}]
+qutezCrowTrophy: [{chance: 0.3, items: {placeable/deco/events/oct2021/trophy_oct2021_quetzalcoatlus_crow: [1, 1]}}]
+qutezOwlTrophy: [{chance: 0.3, items: {placeable/deco/events/oct2021/trophy_oct2021_quetzalcoatlus_owl: [1, 1]}}]
+radiantmeleetrophy: [{chance: 0.3, items: {placeable/deco/trophy_radiant_melee: [1, 1]}}]
+reddragontrophy: [{chance: 0.3, items: {placeable/deco/trophy_dragon_red: [1, 1]}}]
+redpopmantrophy: [{chance: 0.3, items: {placeable/deco/trophy_candy_bipedm_popmanred: [1, 1]}}]
+rimetalontrophy: [{chance: 0.3, items: {placeable/deco/trophy_wraithice: [1, 1]}}]
+robobeetrophy: [{chance: 0.3, items: {placeable/deco/trophy_decompiler: [1, 1]}}]
+robohumanoidtrophy: [{chance: 0.3, items: {placeable/deco/trophy_cyberian: [1, 1]}}]
+robohumanoidtrophyamperium: [{chance: 0.3, items: {placeable/deco/trophy_biped_amperiumbot: [1, 1]}}]
+robospidertrophy: [{chance: 0.3, items: {placeable/deco/trophy_robospider: [1, 1]}}]
+robospidertrophyamperium: [{chance: 0.3, items: {placeable/deco/trophy_spider_amperium: [1, 1]}}]
+robowraithtrophy: [{chance: 0.3, items: {placeable/deco/trophy_robowraith: [1, 1]}}]
+robowraithtrophyamperium: [{chance: 0.3, items: {placeable/deco/trophy_robowraith_amperium: [1, 1]}}]
+saloonbottrophy: [{chance: 0.3, items: {placeable/deco/trophy_saloonbot: [1, 1]}}]
+sarcosuchustrophy: [{chance: 0.3, items: {placeable/deco/trophy_sarcosuchus: [1, 1]}}]
+scarabtrophy: [{chance: 0.3, items: {placeable/deco/trophy_beetle: [1, 1]}}]
+scissorhandbasictrophy: [{chance: 0.3, items: {placeable/deco/trophy_scissorhand_basic: [1, 1]}}]
+scissorhandshadowtrophy: [{chance: 0.3, items: {placeable/deco/trophy_scissorhand_shadow: [1, 1]}}]
+shadowbipedtrophy: [{chance: 0.3, items: {placeable/deco/trophy_shaddude: [1, 1]}}]
+shadowgianttrophy: [{chance: 0.3, items: {placeable/deco/trophy_giant_shadow: [1, 1]}}]
+shadowhulktrophy: [{chance: 5, items: {placeable/deco/trophy_dreammonster: [1, 1]}}]
+shadowknighttrophy: [{chance: 0.3, items: {placeable/deco/trophy_shadknight: [1, 1]}}]
+shadowspidertrophy: [{chance: 0.3, items: {placeable/deco/trophy_shadspider: [1, 1]}}]
+shadowturkeytrophy: [{chance: 0.3, items: {placeable/deco/trophy_turkey_shadow: [1, 1]}}]
+sharkmanbasictrophy: [{chance: 0.3, items: {placeable/deco/trophy_sharkman_basic: [1, 1]}}]
+sharkmancastertrophy: [{chance: 0.3, items: {placeable/deco/trophy_sharkman_caster: [1, 1]}}]
+sharkmanspeartrophy: [{chance: 0.3, items: {placeable/deco/trophy_sharkman_spear: [1, 1]}}]
+shearwingtrophy: [{chance: 0.3, items: {placeable/deco/trophy_shearwing: [1, 1]}}]
+shriketrophy: [{chance: 0.3, items: {placeable/deco/trophy_shrikeblue: [1, 1]}}]
+shroomantrophy: [{chance: 0.3, items: {placeable/deco/trophy_shrooman: [1, 1]}}]
+skeledraktrophy: [{chance: 0.3, items: {placeable/deco/trophy_skeledrak: [1, 1]}}]
+skeltrophy: [{chance: 0.3, items: {placeable/deco/trophy_skeleton: [1, 1]}}]
+snowspiritftrophy: [{chance: 0.3, items: {placeable/deco/trophy_snowspiritf: [1, 1]}}]
+snowspiritmtrophy: [{chance: 0.3, items: {placeable/deco/trophy_snowspiritm: [1, 1]}}]
+soulthiefjadetrophy: [{chance: 0.3, items: {placeable/deco/trophy_soulthief_jade: [1, 1]}}]
+spidertrophy: [{chance: 0.3, items: {placeable/deco/trophy_spider_01: [1, 1]}}]
+steambotbosstrophy: [{chance: 0.3, items: {placeable/deco/trophy_steambot_boss: [1, 1]}}]
+steambottrophy: [{chance: 0.3, items: {placeable/deco/trophy_steambot: [1, 1]}}]
+stingdraketrophy: [{chance: 0.3, items: {placeable/deco/trophy_stingdrake: [1, 1]}}]
+stranglertrophy: [{chance: 0.3, items: {placeable/deco/trophy_strangler: [1, 1]}}]
+sunfesttrophy_crabcarys: [{chance: 0.3, items: {placeable/deco/trophy_sunfest_carys_crab: [1, 1]}}]
+sunfesttrophy_crabpanatea: [{chance: 0.3, items: {placeable/deco/trophy_sunfest_panatea_crab: [1, 1]}}]
+sunfesttrophy_crabtysorion: [{chance: 0.3, items: {placeable/deco/trophy_sunfest_tysorion_crab: [1, 1]}}]
+sunfesttrophy_diatrymacarys: [{chance: 0.3, items: {placeable/deco/trophy_sunfest_carys_diatryma: [1, 1]}}]
+sunfesttrophy_diatrymapanatea: [{chance: 0.3, items: {placeable/deco/trophy_sunfest_panatea_diatryma: [1, 1]}}]
+sunfesttrophy_diatrymatysorion: [{chance: 0.3, items: {placeable/deco/trophy_sunfest_tysorion_diatryma: [1, 1]}}]
+sunfesttrophy_iguanacarys: [{chance: 0.3, items: {placeable/deco/trophy_sunfest_carys_iguana: [1, 1]}}]
+sunfesttrophy_iguanapanatea: [{chance: 0.3, items: {placeable/deco/trophy_sunfest_panatea_iguana: [1, 1]}}]
+sunfesttrophy_iguanatysorion: [{chance: 0.3, items: {placeable/deco/trophy_sunfest_tysorion_iguana: [1, 1]}}]
+sunfesttrophy_quetzalcoatluscarys: [{chance: 0.3, items: {placeable/deco/trophy_sunfest_carys_quetzalcoatlus: [1, 1]}}]
+sunfesttrophy_quetzalcoatluspanatea: [{chance: 0.3, items: {placeable/deco/trophy_sunfest_panatea_quetzalcoatlus: [1, 1]}}]
+sunfesttrophy_quetzalcoatlustysorion: [{chance: 0.3, items: {placeable/deco/trophy_sunfest_tysorion_quetzalcoatlus: [1, 1]}}]
+taseroidtrophy: [{chance: 0.3, items: {placeable/deco/trophy_taseroid: [1, 1]}}]
+tenterrortrophy: [{chance: 0.3, items: {placeable/deco/trophy_tenterror: [1, 1]}}]
+terracottawarriortrophy: [{chance: 0.3, items: {placeable/deco/trophy_terracotta_warrior: [1, 1]}}]
+trex_manabeast_fire_trophy: [{chance: 0.3, items: {placeable/deco/trophy_manabeast_fire: [1, 1]}}]
+trexbasictrophy: [{chance: 0.3, items: {placeable/deco/trophy_trex_basic: [1, 1]}}]
+triceratopsbasictrophy: [{chance: 0.3, items: {placeable/deco/trophy_triceratops_basic: [1, 1]}}]
+triceratopsramwhitetrophy: [{chance: 0.3, items: {placeable/deco/trophy_ram_white: [1, 1]}}]
+trogapebosstrophy: [{chance: 0.3, items: {placeable/deco/trophy_trog_apeboss: [1, 1]}}]
+trogapetrophy: [{chance: 0.3, items: {placeable/deco/trophy_trog_ape: [1, 1]}}]
+trogbirdbosstrophy: [{chance: 0.3, items: {placeable/deco/trophy_trog_birdboss: [1, 1]}}]
+trogbirdtrophy: [{chance: 0.3, items: {placeable/deco/trophy_trog_bird: [1, 1]}}]
+trogdinobosstrophy: [{chance: 0.3, items: {placeable/deco/trophy_trog_dinoboss: [1, 1]}}]
+trogdinotrophy: [{chance: 0.3, items: {placeable/deco/trophy_trog_dino: [1, 1]}}]
+trogfrogbosstrophy: [{chance: 0.3, items: {placeable/deco/trophy_trog_frogboss: [1, 1]}}]
+trogfrogtrophy: [{chance: 0.3, items: {placeable/deco/trophy_trog_frog: [1, 1]}}]
+trophy_boss_pinatagod: [{chance: 5, items: {placeable/deco/trophy_boss_pinatagod: [1, 1]}}]
+trophy_dragon_pirate: [{chance: 5, items: {placeable/deco/trophy_dragon_pirate: [1, 1]}}]
+trophyGeodeBipedmedCrabwarrior: [{chance: 0.3, items: {placeable/deco/trophy_geode_bipedmed_crabwarrior: [1, 1]}}]
+trophyGeodeJellyfishShadow: [{chance: 5, items: {placeable/deco/trophy_geode_jellyfish_shadow: [1, 1]}}]
+trophyGeodeLobsterBrawler: [{chance: 5, items: {placeable/deco/trophy_geode_lobster_brawler: [1, 1]}}]
+trophyGeodeMantaShadow: [{chance: 5, items: {placeable/deco/trophy_geode_manta_shadow: [1, 1]}}]
+trophyGeodeMorayShadowmage_mana_water: [{chance: 0.3, items: {placeable/deco/trophy_manacreature_water: [1, 1]}}]
+trophyGeodeStiltstitcherShadow: [{chance: 0.3, items: {placeable/deco/trophy_geode_stiltstitcher_shadow: [1, 1]}}]
+trophyGeodeStiltstitcherUndertow: [{chance: 0.3, items: {placeable/deco/trophy_geode_stiltstitcher_undertow: [1, 1]}}]
+vesracnatrophy: [{chance: 0.3, items: {placeable/deco/trophy_vesracna: [1, 1]}}]
+vikingskeletonkingtrophy: [{chance: 0.3, items: {placeable/deco/trophy_skeletonvikingking: [1, 1]}}]
+vikingskeletontrophy: [{chance: 0.3, items: {placeable/deco/trophy_skeletonviking: [1, 1]}}]
+waspidertrophy: [{chance: 0.3, items: {placeable/deco/trophy_waspider: [1, 1]}}]
+werewolfBasicTrophy: [{chance: 0.3, items: {placeable/deco/events/oct2021/trophy_oct2021_biped_tail_werewolf_basic: [1, 1]}}]
+werewolfCasterTrophy: [{chance: 0.3, items: {placeable/deco/events/oct2021/trophy_oct2021_biped_tail_werewolf_caster: [1, 1]}}]
+werewolfSpearTrophy: [{chance: 0.3, items: {placeable/deco/events/oct2021/trophy_oct2021_biped_tail_werewolf_spear: [1, 1]}}]
+wfaefemcasttrophy: [{chance: 0.3, items: {placeable/deco/trophy_wfaefemcast: [1, 1]}}]
+wfaefewartrophy: [{chance: 0.3, items: {placeable/deco/trophy_wfaefewar: [1, 1]}}]
+wfaekingtrophy: [{chance: 0.3, items: {placeable/deco/trophy_wfaeking: [1, 1]}}]
+wfaemarogtrophy: [{chance: 0.3, items: {placeable/deco/trophy_wfaemarog: [1, 1]}}]
+wfaemawartrophy: [{chance: 0.3, items: {placeable/deco/trophy_wfaemawar: [1, 1]}}]
+wfaequeentrophy: [{chance: 0.3, items: {placeable/deco/trophy_wfaequeen: [1, 1]}}]
+wightcastertrophy: [{chance: 0.3, items: {placeable/deco/trophy_wight_caster: [1, 1]}}]
+wightkingtrophy: [{chance: 0.3, items: {placeable/deco/trophy_wight_king: [1, 1]}}]
+wighttrophy: [{chance: 0.3, items: {placeable/deco/trophy_wight: [1, 1]}}]
+wolf_shadow_trophy: [{chance: 0.3, items: {placeable/deco/events/august2022/trophy_wolf_shadow: [1, 1]}}]
+wolfBrownTrophy: [{chance: 0.3, items: {placeable/deco/events/oct2021/trophy_oct2021_wolf_brown: [1, 1]}}]
+wolfGreyTrophy: [{chance: 0.3, items: {placeable/deco/events/oct2021/trophy_oct2021_wolf_grey: [1, 1]}}]
+wolfWhiteTrophy: [{chance: 0.3, items: {placeable/deco/events/oct2021/trophy_oct2021_wolf_white: [1, 1]}}]
+wraithshadowtrophy: [{chance: 0.3, items: {placeable/deco/trophy_wraith_shadow: [1, 1]}}]
+wraithtrophy: [{chance: 0.3, items: {placeable/deco/trophy_wraith: [1, 1]}}]
+yetitrophy: [{chance: 0.3, items: {placeable/deco/trophy_yeti: [1, 1]}}]
+# Runecrafting's runes and leaflets, which drop when they break or fill. A rune's fragments by its tier, the counts
+# guesses; the Harvest Rune's trunk (its text); a leaflet "Produces 10 ... when fully charged".
+rune_break_runefragment_tag_t1: [{items: {item/crafting/runecrafting/rune_fragment: [1, 1]}}]
+rune_break_runefragment_tag_t2: [{items: {item/crafting/runecrafting/rune_fragment: [2, 2]}}]
+rune_break_runefragment_tag_t3: [{items: {item/crafting/runecrafting/rune_fragment: [3, 3]}}]
+rune_harvest: [{items: {item/lootbox/depths_harvests: [1, 1]}}]
+rune_leaflet_chocolatealgae: [{items: {item/crafting/chocolatealgae: [10, 10]}}]
+rune_leaflet_cinnabark: [{items: {item/crafting/cinnabark: [10, 10]}}]
+rune_leaflet_coralair: [{items: {item/crafting/coralair: [10, 10]}}]
+rune_leaflet_coralcursed: [{items: {item/crafting/coralcursed: [10, 10]}}]
+rune_leaflet_coralfire: [{items: {item/crafting/coralfire: [10, 10]}}]
+rune_leaflet_coralpetrified: [{items: {item/crafting/coralpetrified: [10, 10]}}]
+rune_leaflet_coralwater: [{items: {item/crafting/coralwater: [10, 10]}}]
+rune_leaflet_deepcoolant: [{items: {item/crafting/deepcoolant: [10, 10]}}]
+rune_leaflet_deepmana: [{items: {item/crafting/deepmana: [10, 10]}}]
+rune_leaflet_deepmold: [{items: {item/crafting/deepmold: [10, 10]}}]
+rune_leaflet_driedseaweed: [{items: {item/crafting/driedseaweed: [10, 10]}}]
+rune_leaflet_frostlichen: [{items: {item/crafting/frostlichen: [10, 10]}}]
+rune_leaflet_irradiantrunefrag: [{items: {item/crafting/irradiantrunefrag: [10, 10]}}]
+rune_leaflet_ore_deep: [{items: {item/crafting/ore_deep: [10, 10]}}]
+rune_leaflet_ore_lichen: [{items: {item/crafting/ore_lichen: [10, 10]}}]
+rune_leaflet_ore_rune: [{items: {item/crafting/ore_rune: [10, 10]}}]
+rune_leaflet_pyriccore: [{items: {item/crafting/pyriccore: [10, 10]}}]
+rune_leaflet_pyriteseashell: [{items: {item/crafting/pyriteseashell: [10, 10]}}]
+# Martial Arts' crafts: now and then one of its twelve weapon styles, by the karma of the craft; the chances are
+# guesses.
+random_weaponstyle_karma_low: [{chance: 1, one: true, items: &karma_styles {item/unlocker/martialarts/weapon_style_1h_spear_01: [1, 1],
+    item/unlocker/martialarts/weapon_style_1h_spear_02: [1, 1],
+    item/unlocker/martialarts/weapon_style_1h_sword_01: [1, 1],
+    item/unlocker/martialarts/weapon_style_1h_sword_02: [1, 1],
+    item/unlocker/martialarts/weapon_style_bow_01: [1, 1],
+    item/unlocker/martialarts/weapon_style_bow_02: [1, 1],
+    item/unlocker/martialarts/weapon_style_fist_01: [1, 1],
+    item/unlocker/martialarts/weapon_style_fist_02: [1, 1],
+    item/unlocker/martialarts/weapon_style_pistol_01: [1, 1],
+    item/unlocker/martialarts/weapon_style_pistol_02: [1, 1],
+    item/unlocker/martialarts/weapon_style_staff_01: [1, 1],
+    item/unlocker/martialarts/weapon_style_staff_02: [1, 1]}}]
+random_weaponstyle_karma_med: [{chance: 3, one: true, items: *karma_styles}]
+random_weaponstyle_karma_high: [{chance: 10, one: true, items: *karma_styles}]
 # Gardening's harvests (libretrv_world::garden): a garden plant's harvest
 # tag, then its plant item's 0xD4 tags, and a grown resource plant's break tag (names, the install's rows).
 harvesting_vegetable_plant_cabbage: [{items: {item/crafting/gardening/vegetable_cabbage: [1, 1]}},
@@ -314,6 +696,23 @@ commondrop: [{chance: 36, items: {item/crafting/warpseed: [1, 1]}}]
 # from the weeds two times in three.
 harvestingwildtrovianmana: [{items: {item/currency/mysticism/wild_trovian_mana: [2, 2]}}]
 harvesting_good_karma_weeds: [{chance: 67, items: {item/currency/martialarts/karma_positive: [1, 1]}}]
+# Uber 12's plants (Long Shade; data/harvest.yaml): each its own material, told by its model. Texts; the counts are
+# guesses, as recipes ask 100 and more. 03, 04 and 05 are the Geode Topside's corals.
+harvesting_maxuber_plant_01: [{items: {item/crafting/chocolatealgae: [2, 4]}}]
+harvesting_maxuber_plant_02: [{items: {item/crafting/cinnabark: [2, 4]}}]
+harvesting_maxuber_plant_03: [{items: {item/crafting/coralair: [2, 4]}}]
+harvesting_maxuber_plant_04: [{items: {item/crafting/coralfire: [2, 4]}}]
+harvesting_maxuber_plant_05: [{items: {item/crafting/coralwater: [2, 4]}}]
+harvesting_maxuber_plant_06: [{items: {item/crafting/coralcursed: [2, 4]}}]
+harvesting_maxuber_plant_07: [{items: {item/crafting/deepcoolant: [2, 4]}}]
+harvesting_maxuber_plant_08: [{items: {item/crafting/deepmana: [2, 4]}}]
+harvesting_maxuber_plant_09: [{items: {item/crafting/deepmold: [2, 4]}}]
+harvesting_maxuber_plant_10: [{items: {item/crafting/driedseaweed: [2, 4]}}]
+harvesting_maxuber_plant_11: [{items: {item/crafting/frostlichen: [2, 4]}}]
+harvesting_maxuber_plant_12: [{items: {item/crafting/irradiantrunefrag: [2, 4]}}]
+harvesting_maxuber_plant_13: [{items: {item/crafting/pyriccore: [2, 4]}}]
+harvesting_maxuber_plant_14: [{items: {item/crafting/coralpetrified: [2, 4]}}]
+harvesting_maxuber_plant_15: [{items: {item/crafting/pyriteseashell: [2, 4]}}]
 # The event plants' (data/harvest.yaml): each gives the item of its plant's name, one each. The
 # lunar plants' items are taken to be the 2024 Lunar Drops, the install's only ones.
 harvesting_lunarstar_spin: [{items: {item/crafting/events/august2024_lunar_drop: [1, 1]}}]

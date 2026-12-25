@@ -371,6 +371,7 @@ impl HarvestTable {
             .layers
             .iter()
             .filter_map(|path| self.layer(path))
+            .filter(|layer| super::ore::lies_at(&layer.name, zone.level))
             .collect();
         found.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         found.dedup_by(|a, b| a.name == b.name);

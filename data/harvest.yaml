@@ -18,6 +18,19 @@ plants:
   plant/harvesting_ashen_device: {kind: 63}
   plant/wild_trovian_mana: {kind: 64, value: 20, interactive: plant/wild_trovian_mana_interactive, tag: harvestingwildtrovianmana}
   plant/harvesting_good_karma_weeds: {kind: 64, value: 0, interactive: plant/meta/harvesting_good_karma_weeds_interactive, tag: harvesting_good_karma_weeds}
+  # Uber 12's plants, one a biome.
+  plant/harvesting_maxuber_plant_01: {kind: 63}
+  plant/harvesting_maxuber_plant_02: {kind: 63}
+  plant/harvesting_maxuber_plant_06: {kind: 63}
+  plant/harvesting_maxuber_plant_07: {kind: 63}
+  plant/harvesting_maxuber_plant_08: {kind: 63}
+  plant/harvesting_maxuber_plant_09: {kind: 63}
+  plant/harvesting_maxuber_plant_10: {kind: 63}
+  plant/harvesting_maxuber_plant_11: {kind: 63}
+  plant/harvesting_maxuber_plant_12: {kind: 63}
+  plant/harvesting_maxuber_plant_13: {kind: 63}
+  plant/harvesting_maxuber_plant_14: {kind: 63}
+  plant/harvesting_maxuber_plant_15: {kind: 63}
   # The event plants (the paths, interactives and tags are the install's gardening rows). Their
   # value is guessed from the row: the ember trails' as the mana's, the others' as the weeds'.
   plant/harvesting_lunarstar_spin_01: {kind: 64, value: 0, interactive: plant/meta/harvesting_lunar_spin_interactive, tag: harvesting_lunarstar_spin}
@@ -166,8 +179,8 @@ layers:
     plants: [[plant/harvesting_ash_trail_01, 1], [plant/harvesting_ash_trail_02, 1]]
   # The Lost Isles' buoys: officially flux 34, shell 32 and glim 26 kind-78 records at the sea's
   # top. They stand 0.46 per 10,000 water columns, at every zone level 0 to 13. The layer is
-  # assumed, as the isles' only harvesting layer.
-  harvesting_uber12_isletreasure_levelbanded:
+  # assumed, as the Drowned World's buoys' name without its `_lesser`.
+  isletreasure_oceanspawns_lesser:
     place: sea
     rate: 0.46
     spacing: 12
@@ -181,6 +194,22 @@ layers:
     rates: {flood_isletreasure: 1.6}
     spacing: 6
     plants: [[harvesting/buoy_shell, 81], [harvesting/buoy_glim, 56], [harvesting/buoy_flux, 39]]
+  # Uber 12's (Long Shade, 15): the official zones list a harvest layer a biome, `levelbanded`; no capture holds
+  # one. Each lays its biome's plant, whose material the texts name ("Found in the Candoria biome in Long Shade
+  # difficulty (15) worlds"). The plant of each was told by its model, which looks like its item's. The rate is a
+  # guess.
+  harvesting_uber12_highlands_levelbanded: {place: top, rate: 6, plants: [[plant/harvesting_maxuber_plant_10, 1]]}   # Surface Dried Seaweed
+  harvesting_uber12_undead_levelbanded: {place: top, rate: 6, plants: [[plant/harvesting_maxuber_plant_06, 1]]}   # Cursed Coral
+  harvesting_uber12_fae_levelbanded: {place: top, rate: 6, plants: [[plant/harvesting_maxuber_plant_08, 1]]}   # Depths Mana
+  harvesting_uber12_frontier_levelbanded: {place: top, rate: 6, plants: [[plant/harvesting_maxuber_plant_14, 1]]}   # Petrified Coral
+  harvesting_uber12_tundra_levelbanded: {place: top, rate: 6, plants: [[plant/harvesting_maxuber_plant_11, 1]]}   # Iced Lichen
+  harvesting_uber12_candy_levelbanded: {place: top, rate: 6, plants: [[plant/harvesting_maxuber_plant_01, 1]]}   # Chocolate Algae
+  harvesting_uber12_dragon_levelbanded: {place: top, rate: 6, plants: [[plant/harvesting_maxuber_plant_13, 1]]}   # Pyric Core
+  harvesting_uber12_dino_levelbanded: {place: top, rate: 6, plants: [[plant/harvesting_maxuber_plant_09, 1]]}   # Depths Mold
+  harvesting_uber12_isletreasure_levelbanded: {place: top, rate: 6, plants: [[plant/harvesting_maxuber_plant_15, 1]]}   # Pyrite Seashell
+  harvesting_uber12_spires_levelbanded: {place: top, rate: 6, plants: [[plant/harvesting_maxuber_plant_02, 1]]}   # Cinnabark
+  harvesting_uber12_neon_levelbanded: {place: top, rate: 6, plants: [[plant/harvesting_maxuber_plant_07, 1]]}   # Depths Coolant
+  harvesting_uber12_giantlands_levelbanded: {place: top, rate: 6, plants: [[plant/harvesting_maxuber_plant_12, 1]]}   # Irradiated Rune Fragment
   # The Everdark's bombplants grow in shadow_01 alone, 7.5 per 10,000 land columns. None grow in
   # the start biome or the sea. The nearest neighbour stands 9.1 away at least, 20.6 at the
   # median.

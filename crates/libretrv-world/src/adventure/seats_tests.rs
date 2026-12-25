@@ -189,6 +189,10 @@ fn plants_and_ore_by_height() {
         if !uplands(x, z) || node.place != ore::Place::Surface {
             continue;
         }
+        // Uber 12's ores stand on either level.
+        if (31..=33).contains(&node.value) {
+            continue;
+        }
         let upper = g.levels(x, z).upper == Some(y);
         assert_eq!(upper, node.value == 29, "{:?} of {}", node.seed, node.value);
         ore[usize::from(upper)] += 1;

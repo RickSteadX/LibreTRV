@@ -204,10 +204,17 @@ impl OreTable {
                 .filter_map(|name| self.layer(name))
                 .collect(),
         };
+        found.retain(|layer| lies_at(&layer.name, zone.level));
         found.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         found.dedup_by(|a, b| a.name == b.name);
         found
     }
+}
+
+/// Whether the layer named `name` lies in a zone of `level`. The official `levelbanded` layers that
+/// name Uber 12 lie at that level alone, Long Shade (15); any other wherever a zone lists it.
+pub(crate) fn lies_at(name: &str, level: ZoneLevel) -> bool {
+    !name.contains("_uber12_") || level == ZoneLevel::MAX
 }
 
 fn shape_fault(shape: &Shape) -> Option<String> {

@@ -5628,6 +5628,7 @@ impl Registry {
                 let at = RollAt {
                     days,
                     patron,
+                    biome,
                     ..RollAt::new(0, 0)
                 };
                 let dice = &mut self.dice;

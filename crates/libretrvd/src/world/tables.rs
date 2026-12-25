@@ -276,6 +276,32 @@ mod tests {
         assert!(heart.rigid_body.is_some());
     }
 
+    /// Every creature the worlds hold whose prefab names a trophy drops one, and every item the
+    /// drop tables name is the install's.
+    #[test]
+    fn drop_tables_fit_the_install() {
+        let Some(root) = std::env::var_os("TRV_INSTALL").map(std::path::PathBuf::from) else {
+            eprintln!("TRV_INSTALL is not set: skipped");
+            return;
+        };
+        let content = from_install(&root).unwrap();
+        let tables = &content.loot_tags;
+        for item in tables.items() {
+            assert!(content.items.get(item).is_some(), "{item}");
+        }
+        let mut trophies = 0;
+        for (_, mob) in content.data.roster() {
+            let tags = content.prefabs.get(&mob.prefab).map(|prefab| &prefab.tags);
+            for tag in tags.into_iter().flatten() {
+                if tag.to_ascii_lowercase().contains("trophy") {
+                    assert!(!tables.rolls(tag).is_empty(), "{}: {tag}", mob.prefab);
+                    trophies += 1;
+                }
+            }
+        }
+        assert!(trophies > 100, "{trophies}");
+    }
+
     #[test]
     fn a_missing_install_is_an_error() {
         let dir = tempfile::tempdir().unwrap();

@@ -165,3 +165,19 @@ fn lustrous_gem_box_daily_cap() {
     assert_eq!(boxes(WEDNESDAY, Some((6, true))), 0);
     assert_eq!(boxes(WEDNESDAY, None), 0, "a day not counted");
 }
+
+/// A roll of `one` gives one of its items alone, each now and then; one of a single item is a fault.
+#[test]
+fn one_gives_a_single_item() {
+    let text = "t: [{one: true, items: {item/a: [1, 1], item/b: [1, 1], item/c: [2, 2]}}]";
+    let tables = LootTags::parse(text).unwrap();
+    let content = content();
+    let mut seen = std::collections::BTreeSet::new();
+    for seed in 0..200 {
+        let drawn = tables.roll(&["t".to_owned()], RollAt::new(0, 0), seed, &content);
+        assert_eq!(drawn.items.len(), 1, "seed {seed}");
+        seen.insert(drawn.items[0].prefab.clone());
+    }
+    assert_eq!(seen.len(), 3);
+    assert!(LootTags::parse("t: [{one: true, items: {item/a: [1, 1]}}]").is_err());
+}

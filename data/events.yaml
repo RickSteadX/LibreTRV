@@ -145,7 +145,7 @@ invasions:
   invaders:
     turkey: turkey                   # Seen (aw): npc/turkey
     hellbug: invader_hellbug         # Prefab npc/events/hellbug/hellbug_red; the pick chosen here
-    ladybug: ladybug                 # Prefab npc/beetle_ladybug
+    ladybug: invader_ladybug         # Prefab npc/beetle_ladybug_shadow
     ice_giant: invader_ice_giant     # Prefab npc/giant_ice
     yeti: invader_yeti               # Prefab npc/events/dec2021/daily_snowfest_yeti
     wolves: invader_wolf             # Prefab npc/events/2023/giant_wolf_alpha; the pick chosen here

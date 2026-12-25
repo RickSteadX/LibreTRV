@@ -87,6 +87,12 @@ blocks:
   # An ore by its model's name, beside its own item.
   ores:
     sky: [{chance: 0.72, items: {item/dragon/egg/bird_notrade_fragment: [1, 1]}}]
+    # A cryptic cell holds one of the cryptocoins (wiki: "obtained by mining Cryptic Ore").
+    cryptic: [{one: true, items: {item/crafting/bitcoin_corgi: [1, 1], item/crafting/bitcoin_ganda: [1, 1],
+               item/crafting/bitcoin_moon: [1, 1], item/crafting/bitcoin_nottrove: [1, 1],
+               item/crafting/bitcoin_obswirl: [1, 1], item/crafting/bitcoin_qbthulhu: [1, 1]}}]
+    # The Wrathflame fragment's text: "very rarely from mining Primordial Flame"; the sky ore's rate.
+    fire: [{chance: 0.72, items: {item/dragon/egg/lava_notrade_fragment: [1, 1]}}]
     # A Glacial Shard cell gives 2 of it, sometimes 3. It rarely gives an Ice Dragon Egg Fragment
     # too (the fragment's text: "obtained rarely when MINING Glacial Shards").
     ice: [{chance: 100, items: {item/crafting/ore_ice: [1, 1]}}, {chance: 22, items: {item/crafting/ore_ice: [1, 1]}},
@@ -96,7 +102,10 @@ blocks:
   any_ore: [{chance: 0.4, items: {item/lootbox/mining: [1, 1]}}]
   # An ore value's item where its model's name names none (drops::of_ore; the rest take item/crafting/ore_<model>,
   # else item/crafting/<model>: the Geode ores 11-22).
-  ore_items: {5: item/unlocker/recipe_block_glow, 23: item/lootbox/geode/builders_box, 24: item/lootbox/geode/builders_chest,
+  # 26 and 28 are named otherwise than their models (Nitro-Glitterine, Bardium); 31 to 33 are Uber 12's ores
+  # (data/ore_layers.yaml).
+  ore_items: {5: item/unlocker/recipe_block_glow, 26: item/crafting/nitro_glitterine, 28: item/crafting/bardium,
+              31: item/crafting/ore_lichen, 32: item/crafting/ore_rune, 33: item/crafting/ore_deep, 23: item/lootbox/geode/builders_box, 24: item/lootbox/geode/builders_chest,
               25: item/lootbox/geode/builders_vault}
 vault:
   # The Gearcrafter's Vault's Lucky! piece. official: by the opener's Gearcrafting tier and power

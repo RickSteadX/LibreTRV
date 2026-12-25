@@ -47,8 +47,9 @@ layers:
     - {shape: mound20, place: floor, rate: 1.35, spacing: 4, values: {0: 1}, mix: [{value: 4, chance: 0.10, from: 1}]}      # 0.46
     - {shape: small5, place: surface, rate: 0.26, values: {3: 1}}          # fire 0.24
     - {shape: small5, place: floor, rate: 1.33, spacing: 4, values: {3: 1}}            # fire 0.44
-  ore_fire_cryptic:          # Neon City; no cryptic ore (value 10) at all, no cave node
-    - {shape: mound20, place: surface, rate: 0.165, values: {0: 1}, mix: [{value: 4, chance: 0.10, from: 1}]}  # 0.17; golden in 11 %
+  ore_fire_cryptic:          # Neon City; no cave node, no cryptic ore (value 10) in the captures' nodes
+    # The cryptocoins' text: "Found very rarely in Neon City, Luminopolis ore veins"; the 2 % is a guess.
+    - {shape: mound20, place: surface, rate: 0.165, values: {0: 1}, mix: [{value: 4, chance: 0.10, from: 1}, {value: 10, chance: 0.02}]}  # 0.17; golden in 11 %
     - {shape: small5, place: surface, rate: 0.2, values: {3: 1}}           # fire 0.21
   ore_giantlands:            # Irradium (29) on the upper level (the plates), the other ores on the lower one (the floor, most under the plates); rates per 1,000 land columns of either level, tuned on the two-level ground
     - {shape: mound12, place: surface, rate: 0.45, values: {29: 1}, heights: [100, 256]}     # 0.34 per 1,000 land columns
@@ -60,3 +61,25 @@ layers:
     - {shape: small5, place: surface, rate: 0.15, values: {3: 1}, heights: [0, 100]}          # fire 0.145
   ore_sky:                   # The Radiant Ruins' islands, all of value 8, no fire and no soul
     - {shape: sky35, place: surface, rate: 1.34, values: {8: 1}}           # 1.41 nodes of 20 cells or more per 1,000 natural tops (tuned, private_sky_of_the_official_worlds)
+  # Uber 12's (Long Shade, 15): the official zones list a layer a biome, `levelbanded`, whose nodes no capture
+  # holds. Its ores are the models `ore_maxuber1` to `3` (31 to 33). The texts: Lichenstone "found in", Chunks of
+  # Runic Ore "occasionally" and Deepstone "rarely in Long Shade worlds". So the values' order, the shapes and
+  # the rates are guesses.
+  ore_uber12_highlands_levelbanded: &uber12
+    - {shape: mound20, place: surface, rate: 0.2, values: {31: 1}}
+    - {shape: mound20, place: floor, rate: 1.5, spacing: 4, values: {31: 1}}
+    - {shape: mound15, place: surface, rate: 0.1, values: {32: 1}}
+    - {shape: mound15, place: floor, rate: 0.8, spacing: 4, values: {32: 1}}
+    - {shape: small5, place: surface, rate: 0.08, values: {33: 1}}
+    - {shape: small5, place: floor, rate: 0.6, spacing: 4, values: {33: 1}}
+  ore_uber12_undead_levelbanded: *uber12
+  ore_uber12_fae_levelbanded: *uber12
+  ore_uber12_frontier_levelbanded: *uber12
+  ore_uber12_tundra_levelbanded: *uber12
+  ore_uber12_candy_levelbanded: *uber12
+  ore_uber12_dragon_levelbanded: *uber12
+  ore_uber12_dino_levelbanded: *uber12
+  ore_uber12_isletreasure_levelbanded: *uber12
+  ore_uber12_spires_levelbanded: *uber12
+  ore_uber12_neon_levelbanded: *uber12
+  ore_uber12_giantlands_levelbanded: *uber12

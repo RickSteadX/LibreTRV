@@ -1187,10 +1187,23 @@ fn caves_and_ore_placement() {
 
 /// Every zone's ore comes from the layers it lists (data/ore_layers.yaml): every official
 /// template's ore layer has a row but the Long Shade ones, every biome's own rows exist, and the
-/// zones that list none hold none.
+/// zones that list none hold none. The layers that name Uber 12 lie in Long Shade's zones alone, a
+/// row for the ore and the plant of every land biome.
 #[test]
 fn zone_ore_comes_from_layers() {
     let table = ore::OreTable::builtin();
+    let banded = |level: u8| {
+        let recipe = crate::worlds::Recipe::newest(ZoneLevel::new(level).unwrap());
+        let mut names = BTreeSet::new();
+        for zone in &recipe.zones {
+            let ores = table.of_zone(zone).into_iter().map(|l| l.name.clone());
+            let plants = harvest::HarvestTable::builtin().of_zone(zone);
+            names.extend(ores.chain(plants.into_iter().map(|l| l.name.clone())));
+        }
+        names.retain(|name| name.contains("_uber12_"));
+        names.len()
+    };
+    assert_eq!((banded(14), banded(15)), (0, 24));
     let data = crate::worlds::official::AdventureWorlds::builtin();
     for (template, _) in ZoneLevel::all().flat_map(|level| data.zones(level)) {
         for layer in template.layers.iter().filter(|l| l.contains("/ore_")) {

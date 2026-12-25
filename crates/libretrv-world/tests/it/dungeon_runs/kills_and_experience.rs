@@ -16,8 +16,8 @@ fn kill_credits_killer_and_glim() {
     // The file's rows with dice that hit: Glim at 100 %, as the mushroom chunks are.
     let file = include_str!("../../../../../data/loot_tags.yaml");
     let sure = file.replace(
-        "commondrop_npc: [{chance: 17,",
-        "commondrop_npc: [{chance: 100,",
+        "commondrop_npc:\n  - {chance: 17,",
+        "commondrop_npc:\n  - {chance: 100,",
     );
     let tables = LootTags::parse(&sure).unwrap();
     assert_eq!(tables.rolls("mushroomman")[0].chance, 100.0);

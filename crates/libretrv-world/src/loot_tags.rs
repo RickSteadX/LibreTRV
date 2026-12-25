@@ -40,6 +40,9 @@ pub struct Roll {
     /// Its items, each with the counts it lies between.
     #[serde(default)]
     pub items: BTreeMap<String, [u32; 2]>,
+    /// Whether it gives one of its items alone, each as likely, in place of them all.
+    #[serde(default)]
+    pub one: bool,
     /// The step its items' counts go up by from their low (1 when left out).
     #[serde(default = "one")]
     pub step: u32,
@@ -65,7 +68,7 @@ impl Roll {
     /// Its first fault. Faults are zones past the highest zone level, a gear row of other than
     /// two rarities, and zones, rarities or counts whose low is above their high. So are a step
     /// of 0 or one that does not reach an item's high from its low, and a day past Sunday (6).
-    /// So are a daily most with no item to count it by and a table no built-in world lists.
+    /// So are one of fewer than two items, a daily most with no item to count it by and a table no built-in world lists.
     #[must_use]
     pub fn fault(&self) -> Option<String> {
         if let Some(table) = &self.table
@@ -78,6 +81,9 @@ impl Roll {
         }
         if self.daily.is_some() && self.items.is_empty() {
             return Some("a daily most with no item to count it by".to_owned());
+        }
+        if self.one && self.items.len() < 2 {
+            return Some("one of fewer than two items".to_owned());
         }
         let max = ZoneLevel::MAX.get();
         let step = self.step;
@@ -479,7 +485,10 @@ impl LootTags {
                 let past = (boosted > 1.0).then(|| boosted * roll.chance / 100.0);
                 past.unwrap_or(1.0).max(1.0) * most(&boosts, BoostOn::Count, item)
             };
-            for (item, &[low, high]) in &roll.items {
+            let picked = (roll.one).then(|| draw(roll.items.len() as u64) as usize);
+            let given = roll.items.iter().enumerate();
+            let given = given.filter(|&(at, _)| picked.is_none_or(|picked| picked == at));
+            for (_, (item, &[low, high])) in given {
                 let steps = between(&mut draw, [0, (high - low) / roll.step]);
                 let count = times(low + steps * roll.step, factor(item), &mut draw);
                 drawn.items.push(ItemStack::new(item, count));

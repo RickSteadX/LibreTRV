@@ -615,14 +615,21 @@ pub(crate) fn presence(instance: &Instance, n: u32, entity: EntityId, now: Insta
     (record.player(entity)).map_or(0.0, |pd| super::presence::share(record, pd, now_ms))
 }
 
-/// The trophy `tag` gives: the map's, else the install's `prefix` item whose tail,
-/// lower case and without underscores, is the tag's stem; `None` for no trophy tag or none such.
+/// The trophy `tag` gives: the map's or its data/loot_tags.yaml row's, else the install's `prefix`
+/// item whose tail, lower case and without underscores, is the tag's stem; `None` for no trophy tag
+/// or none such.
 pub(crate) fn trophy_of(content: &WorldContent, tag: &str) -> Option<String> {
     let trophies = &data().trophies;
     if let Some(item) = trophies.map.get(tag) {
         return Some(item.clone());
     }
     let lower = tag.to_ascii_lowercase();
+    if lower.contains("trophy") {
+        let mut row = (content.loot_tags.rolls(tag).iter()).flat_map(|roll| roll.items.keys());
+        if let Some(item) = row.next() {
+            return Some(item.clone());
+        }
+    }
     let stem = lower.strip_suffix("trophy")?.trim_end_matches('_');
     let squash = |text: &str| text.replace('_', "");
     let stem = squash(stem);
@@ -784,10 +791,13 @@ impl Registry {
             } else {
                 loot.trophies.path
             };
-            let tags = death.tags.iter();
-            let trophy = tags
-                .filter(|tag| boss || content.loot_tags.rolls(tag).is_empty())
-                .find_map(|tag| trophy_of(&content, tag));
+            // Its tag's own row rolls with the kill's loot; the rest of the delve's rate here.
+            let had = |tag: &str| -> f32 {
+                let rolls = content.loot_tags.rolls(tag).iter();
+                rolls.map(|roll| roll.chance).sum()
+            };
+            let trophy = (death.tags.iter())
+                .find_map(|tag| Some((trophy_of(&content, tag)?, (rate - had(tag)).max(0.0))));
             let depth = instance.delve().map_or(0, |delve| {
                 let n = super::types::region_of(death.at[0]);
                 delve.plans.made(n).map_or(0, |plan| plan.depth)
@@ -802,7 +812,9 @@ impl Registry {
             let sharers = (instance.sim).looters(killer, death.at, (reach, near.most), |_| true);
             for sharer in sharers {
                 let mut dice = Dice(crate::worldgen::mix(seed ^ death.mob.0 ^ (sharer.0 << 32)));
-                if let Some(trophy) = trophy.as_ref().filter(|_| dice.unit() * 100.0 < rate) {
+                if let Some((trophy, rate)) = &trophy
+                    && dice.unit() * 100.0 < *rate
+                {
                     drops.push((sharer, death.at, ItemStack::new(trophy.clone(), 1)));
                 }
                 if coin && dice.unit() * 100.0 < loot.xp_coin.chance {
