@@ -1,7 +1,7 @@
 //! Dungeons: kits of pieces joined plug to socket, assembled by the
 //! rules of the client's generator and placed in adventure worlds.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -12,6 +12,7 @@ use libretrv_content::dungeon::{
 };
 use libretrv_content::kiwi::Cell;
 
+use self::stamp::{Held, Stamp, Wrote};
 use crate::block_kinds;
 use crate::columns::{
     HARD_PLAZA_KIND, NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT, SOLID_LIGHT, stamp_marks,
@@ -1050,6 +1051,7 @@ pub struct Link {
 }
 
 mod cuts;
+mod stamp;
 #[cfg(test)]
 mod tests;
 
@@ -1653,7 +1655,7 @@ impl PlacedDungeon {
         Ok(DungeonCells {
             traps: Vec::new(),
             columns: (columns.into_iter())
-                .map(|(at, cells)| (at, rising(cells)))
+                .map(|(at, cells)| (at, packed(rising(cells))))
                 .collect(),
             records: (records.into_iter())
                 .filter(|(_, column)| !column.is_empty())
@@ -1678,45 +1680,92 @@ impl PlacedDungeon {
         source: &dyn PieceSource,
         on_ground: bool,
     ) -> Result<DungeonCells, WorldError> {
-        let mut columns: HashMap<(i32, i32), HashMap<i32, Option<Cell>>> = HashMap::new();
-        let mut records: HashMap<[i32; 3], Vec<u8>> = HashMap::new();
-        let mut parts: HashMap<[i32; 3], usize> = HashMap::new();
-        let mut spots: Vec<[i32; 3]> = Vec::new();
-        for (part, placed) in self.layout.placed.iter().enumerate() {
-            let shape = &self.kit.pieces[placed.piece].shape;
-            let cells = source.cells(shape)?;
-            // A prism spot (tag 10) is air only in a lair in the air, the Sky Realm's: other kits
-            // of the archive hold tag 10 too (candy, the egg hunt, the snowfest trees), meaning
-            // nothing there.
-            let tags = shape.tags.iter().filter(|tag| match Spot::of(tag.number) {
-                Some(Spot::Prism) => self.in_air,
-                Some(_) => true,
-                None => false,
-            });
-            spots.extend(tags.map(|tag| self.world(placed.at(tag.pos))));
-            // A carve writes its air as a block writes its cell ([`stamp`]).
-            let carved = self.fake_air.then_some(FAKE_AIR);
-            for carve in &cells.carves {
-                let [x, y, z] = self.world(placed.at(*carve));
-                if stamp(columns.entry((x, z)).or_default(), y, carved) {
-                    records.remove(&[x, y, z]);
+        let pieces: Vec<(&Placed, Arc<PieceCells>)> = (self.layout.placed.iter())
+            .map(|placed| {
+                let cells = source.cells(&self.kit.pieces[placed.piece].shape)?;
+                Ok((placed, cells))
+            })
+            .collect::<Result<_, WorldError>>()?;
+        // A prism spot (tag 10) is air only in a lair in the air, the Sky Realm's: other kits of
+        // the archive hold tag 10 too (candy, the egg hunt, the snowfest trees), meaning nothing
+        // there.
+        let is_spot = |number| match Spot::of(number) {
+            Some(Spot::Prism) => self.in_air,
+            Some(_) => true,
+            None => false,
+        };
+        let spots: Vec<[i32; 3]> = (self.layout.tags(&self.kit).into_iter())
+            .filter(|&(number, _)| is_spot(number))
+            .map(|(_, at)| self.world(at))
+            .collect();
+        // The block columns the pieces and the spots write in.
+        let (mut low, mut high) = ([i32::MAX; 2], [i32::MIN; 2]);
+        let mut reach = |[x, _, z]: [i32; 3]| {
+            low = [low[0].min(x), low[1].min(z)];
+            high = [high[0].max(x), high[1].max(z)];
+        };
+        spots.iter().copied().for_each(&mut reach);
+        for (placed, cells) in &pieces {
+            let mut corners = [[i32::MAX; 3], [i32::MIN; 3]];
+            let blocks = cells.cells.iter().map(|cell| &cell.pos);
+            for at in cells.carves.iter().chain(blocks) {
+                for axis in 0..3 {
+                    corners[0][axis] = corners[0][axis].min(at[axis]);
+                    corners[1][axis] = corners[1][axis].max(at[axis]);
+                }
+            }
+            if corners[0][0] <= corners[1][0] {
+                for corner in corners {
+                    reach(self.world(placed.at(corner)));
+                }
+            }
+        }
+        if low[0] > high[0] {
+            return Ok(DungeonCells::default());
+        }
+        let mut stamp = Stamp::new(low, high);
+        for (placed, cells) in &pieces {
+            for &carve in &cells.carves {
+                stamp.expect(self.world(placed.at(carve)));
+            }
+            for cell in &cells.cells {
+                let at = self.world(placed.at(cell.pos));
+                if (0..256).contains(&at[1]) {
+                    stamp.expect(at);
+                }
+            }
+        }
+        for &spot in &spots {
+            stamp.expect_spot(spot);
+        }
+        stamp.lay();
+        let mut records: HashMap<[i32; 3], &Vec<u8>> = HashMap::new();
+        let mut parts: BTreeMap<[i32; 3], usize> = BTreeMap::new();
+        // A carve writes its air as a block writes its cell.
+        let carved = self.fake_air.then_some(FAKE_AIR);
+        for (part, (placed, cells)) in pieces.iter().enumerate() {
+            for &carve in &cells.carves {
+                let at = self.world(placed.at(carve));
+                if stamp.write(at, carved) == Wrote::Over {
+                    records.remove(&at);
                 }
             }
             for cell in &cells.cells {
-                let [x, y, z] = self.world(placed.at(cell.pos));
-                let written = Some(world_cell(cell, placed.turns, on_ground));
-                if !(0..256).contains(&y) || !stamp(columns.entry((x, z)).or_default(), y, written)
-                {
+                let at = self.world(placed.at(cell.pos));
+                let wrote = stamp.write(at, Some(world_cell(cell, placed.turns, on_ground)));
+                if wrote == Wrote::Nothing {
                     continue;
                 }
                 if TRAP_KINDS.contains(&cell.kind) {
-                    parts.insert([x, y, z], part);
+                    parts.insert(at, part);
                 }
                 // A cell's record goes with it, so a later piece's cell replaces the earlier one's.
-                match cells.records.get(&cell.pos) {
-                    Some(record) => records.insert([x, y, z], record.clone()),
-                    None => records.remove(&[x, y, z]),
-                };
+                if wrote == Wrote::Over {
+                    records.remove(&at);
+                }
+                if let Some(record) = cells.records.get(&cell.pos) {
+                    records.insert(at, record);
+                }
             }
         }
         // (exe 103-457, `FUN_1408b5040`): the stamper records each block and carve it writes by
@@ -1726,48 +1775,37 @@ impl PlacedDungeon {
         // lair, whose air there is all carves.
         if on_ground && !self.kit.captured {
             let whole = self.in_air || self.whole_spans;
-            let top = if whole { i32::MAX } else { self.floor() };
-            for cells in columns.values_mut() {
-                let (Some(&lo), Some(&hi)) = (cells.keys().min(), cells.keys().max()) else {
-                    continue;
-                };
-                for y in lo + 1..hi.min(top.saturating_add(1)) {
-                    cells.entry(y).or_insert(None);
-                }
-            }
+            stamp.fill(if whole { i32::MAX } else { self.floor() });
         }
         // A spot's air after the fill: a tag stretches no column's span.
-        for [x, y, z] in spots {
-            columns.entry((x, z)).or_default().entry(y).or_insert(None);
+        for &spot in &spots {
+            stamp.clear(spot);
         }
+        let is_trap = |cell: Cell| TRAP_KINDS.contains(&cell.kind);
+        let traps = (parts.into_iter())
+            .filter(|&(at, _)| stamp.block(at).is_some_and(is_trap))
+            .collect();
         let mut carried: HashMap<(i32, i32), RecordColumn> = HashMap::new();
         for ([x, y, z], record) in records {
-            carried.entry((x, z)).or_default().push((y, record));
+            let column = carried.entry((x, z)).or_default();
+            column.push((y, record.clone()));
         }
-        let mut traps: Vec<([i32; 3], usize)> = columns
-            .iter()
-            .flat_map(|(&(x, z), cells)| cells.iter().map(move |(&y, cell)| ([x, y, z], *cell)))
-            .filter(|(_, cell)| cell.is_some_and(|cell| TRAP_KINDS.contains(&cell.kind)))
-            .filter_map(|(at, _)| Some((at, *parts.get(&at)?)))
-            .collect();
-        traps.sort_unstable();
         Ok(DungeonCells {
             traps,
-            columns: columns
-                .into_iter()
-                .map(|(at, cells)| {
-                    (
-                        at,
-                        rising(cells.into_iter().filter(|(y, _)| (0..256).contains(y))),
-                    )
-                })
-                .collect(),
+            columns: stamp.columns(),
             records: carried
                 .into_iter()
                 .map(|(at, records)| (at, rising(records)))
                 .collect(),
         })
     }
+}
+
+/// The rising `cells` as a dungeon keeps them, those past the world's height left out.
+fn packed(cells: Vec<(i32, Option<Cell>)>) -> CellColumn {
+    let mut held = Vec::with_capacity(cells.len());
+    held.extend(cells.into_iter().filter_map(|(y, cell)| Held::of(y, cell)));
+    held
 }
 
 /// `cells` by height, rising.
@@ -1816,20 +1854,8 @@ pub const FAKE_AIR: Cell = Cell {
 /// 103-457, `FUN_1408b5540` with the dungeon builder's flags).
 const STAMP_KEEPS: [u16; 3] = [15, 26, 60];
 
-/// Writes `cell` (`None` for a carve's air) at `y` of a stamp's block column over whatever an
-/// earlier piece wrote there, except a kind of [`STAMP_KEEPS`]. Returns whether it wrote.
-fn stamp(column: &mut HashMap<i32, Option<Cell>>, y: i32, cell: Option<Cell>) -> bool {
-    let kept = column
-        .get(&y)
-        .is_some_and(|old| old.is_some_and(|old| STAMP_KEEPS.contains(&old.kind)));
-    if !kept {
-        column.insert(y, cell);
-    }
-    !kept
-}
-
-/// A block column of a dungeon's cells, rising: `Some` a block, `None` a carve's air.
-type CellColumn = Vec<(i32, Option<Cell>)>;
+/// A block column of a dungeon's cells, rising.
+type CellColumn = Vec<Held>;
 
 /// A block column of the block entities a dungeon's cells carry, rising: height and body.
 type RecordColumn = Vec<(i32, Vec<u8>)>;
@@ -1851,15 +1877,23 @@ impl DungeonCells {
     }
 
     /// The cells of the block column `(x, z)`: `Some` a block, `None` air.
-    #[must_use]
-    pub fn column(&self, x: i32, z: i32) -> &[(i32, Option<Cell>)] {
+    pub fn column(
+        &self,
+        x: i32,
+        z: i32,
+    ) -> impl DoubleEndedIterator<Item = (i32, Option<Cell>)> + Clone + '_ {
+        self.held(x, z).iter().map(|held| held.cell())
+    }
+
+    /// The cells of the block column `(x, z)`, rising.
+    fn held(&self, x: i32, z: i32) -> &[Held] {
         self.columns.get(&(x, z)).map_or(&[], Vec::as_slice)
     }
 
     /// Each block column it holds cells or air in, with the lowest and the highest of them.
     pub fn spans(&self) -> impl Iterator<Item = ((i32, i32), [i32; 2])> + '_ {
         (self.columns.iter())
-            .filter_map(|(&at, cells)| Some((at, [cells.first()?.0, cells.last()?.0])))
+            .filter_map(|(&at, cells)| Some((at, [cells.first()?.y(), cells.last()?.y()])))
     }
 
     /// Returns the positions of its cells of `kind`.
@@ -1867,9 +1901,9 @@ impl DungeonCells {
     pub fn of_kind(&self, kind: u16) -> Vec<[i32; 3]> {
         let mut found: Vec<[i32; 3]> = (self.columns.iter())
             .flat_map(|(&(x, z), cells)| {
-                (cells.iter())
+                (cells.iter().map(|held| held.cell()))
                     .filter(move |(_, cell)| cell.is_some_and(|cell| cell.kind == kind))
-                    .map(move |&(y, _)| [x, y, z])
+                    .map(move |(y, _)| [x, y, z])
             })
             .collect();
         found.sort_unstable();
@@ -1885,9 +1919,9 @@ impl DungeonCells {
     /// `cell` standing at `at` with its block entity `record` ([`crate::pads::Pads::with_stations`]).
     pub(crate) fn stand(&mut self, [x, y, z]: [i32; 3], cell: Cell, record: Vec<u8>) {
         let column = self.columns.entry((x, z)).or_default();
-        column.retain(|(at, _)| *at != y);
-        column.push((y, Some(cell)));
-        column.sort_unstable_by_key(|(at, _)| *at);
+        column.retain(|held| held.y() != y);
+        column.extend(Held::of(y, Some(cell)));
+        column.sort_unstable_by_key(Held::y);
         let records = self.records.entry((x, z)).or_default();
         records.retain(|(at, _)| *at != y);
         records.push((y, record));
@@ -1897,17 +1931,21 @@ impl DungeonCells {
     /// The cell at `(x, y, z)`, if the dungeon holds one there.
     #[must_use]
     pub fn at(&self, x: i32, y: i32, z: i32) -> Option<Option<Cell>> {
-        let column = self.column(x, z);
-        column
-            .binary_search_by_key(&y, |(at, _)| *at)
-            .ok()
-            .map(|index| column[index].1)
+        let column = self.held(x, z);
+        let index = column.binary_search_by_key(&y, Held::y).ok()?;
+        Some(column[index].cell().1)
     }
 
     /// Its cells with each block column, rising, as `change` leaves it.
     #[must_use]
-    pub(crate) fn map_columns(mut self, mut change: impl FnMut(&mut CellColumn)) -> Self {
-        self.columns.values_mut().for_each(&mut change);
+    pub(crate) fn map_columns(
+        mut self,
+        change: impl Fn(Vec<(i32, Option<Cell>)>) -> Vec<(i32, Option<Cell>)>,
+    ) -> Self {
+        for column in self.columns.values_mut() {
+            let changed = change(column.iter().map(Held::cell).collect());
+            *column = packed(changed);
+        }
         self
     }
 
@@ -1930,7 +1968,7 @@ impl DungeonCells {
         use std::mem::size_of;
         // A map's slot: its key, its vector and a control byte.
         let slot = size_of::<(i32, i32)>() + size_of::<Vec<()>>() + 1;
-        let rows = |column: &CellColumn| column.capacity() * size_of::<(i32, Option<Cell>)>();
+        let rows = |column: &CellColumn| column.capacity() * size_of::<Held>();
         let records = |column: &RecordColumn| {
             let bodies: usize = column.iter().map(|(_, body)| body.capacity()).sum();
             column.capacity() * size_of::<(i32, Vec<u8>)>() + bodies

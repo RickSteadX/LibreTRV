@@ -339,7 +339,7 @@ impl SkyGround {
         };
         for x in x0..=x1 {
             for z in z0..=z1 {
-                let solid = stamped.column(x, z).iter().filter_map(|&(y, cell)| {
+                let solid = stamped.column(x, z).filter_map(|(y, cell)| {
                     cell.filter(|cell| cell.kind != 0)
                         .map(|cell| (y, protected(cell)))
                 });

@@ -3297,7 +3297,7 @@ impl AdventureGround {
         let cells = dungeons.iter().map(|dungeon| self.dungeon_cells(dungeon));
         let cells: Vec<_> = cells.collect();
         let columns = cells.iter().map(|cells| cells.column(x, z));
-        for &(y, cell) in std::iter::once(&shrine[..]).chain(columns).flatten() {
+        for (y, cell) in shrine.into_iter().chain(columns.flatten()) {
             if cell.is_some_and(holds_block) {
                 solid.push(y);
             } else {
@@ -3544,7 +3544,7 @@ impl AdventureGround {
             for x in 0..edge {
                 for z in 0..edge {
                     let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
-                    for &(y, cell) in cells.column(wx, wz) {
+                    for (y, cell) in cells.column(wx, wz) {
                         let inside = profiles[x * edge + z].inside(y);
                         let air = if inside { CAVE_AIR } else { AIR_CELL };
                         built.entry((x, z, y)).or_insert(cell.unwrap_or(air));
@@ -3713,7 +3713,8 @@ impl AdventureGround {
         let lairs = self.dungeons_covering(x, z, 0);
         lairs.iter().fold(made, |made, lair| {
             let cells = self.dungeon_cells(lair);
-            made.built(cells.column(x, z), cells.records(x, z))
+            let column: Vec<_> = cells.column(x, z).collect();
+            made.built(&column, cells.records(x, z))
         })
     }
 

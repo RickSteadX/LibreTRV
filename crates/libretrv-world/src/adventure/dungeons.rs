@@ -1,8 +1,9 @@
 //! Places dungeons in an adventure world's ground: where they go and how the ground makes room for
 //! them. All the rules are our own choices.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use libretrv_content::dungeon::Kit;
 use libretrv_content::kiwi::Cell;
@@ -168,14 +169,17 @@ pub(super) struct DungeonPlan {
     squares: Mutex<HashMap<Hex, Option<[i32; 2]>>>,
     near: Recent<(i32, i32), Nearby>,
     cells: Mutex<CellsMemo>,
-    /// The portals of each placed dungeon worked out so far, by its origin.
-    portals: Mutex<HashMap<[i32; 3], Arc<PortalPlan>>>,
+    /// The portals of each placed dungeon worked out so far, or being worked out, by its origin.
+    portals: Mutex<HashMap<[i32; 3], Once<PortalPlan>>>,
     /// The one-piece kits read so far from a kit's pieces, keyed by the kit and the end of the
     /// piece's name (`gem::AdventureGround::piece_kit`).
     pieces: Mutex<HashMap<(String, String), PieceKit>>,
     /// A gem world's placement, which its digest takes ([`gem::GemRules`]).
     gem: Option<&'static gem::GemRules>,
 }
+
+/// What the first thread to ask works out and the others wait for.
+type Once<T> = Arc<OnceLock<Arc<T>>>;
 
 /// A kit's piece read as a kit of its own, `None` where it does not read as one.
 type PieceKit = Option<Arc<Kit>>;
@@ -278,6 +282,8 @@ impl DungeonPlan {
 struct CellsMemo {
     /// Each dungeon's cells, how many they are and when they were last read.
     entries: HashMap<[i32; 3], (Arc<DungeonCells>, usize, u64)>,
+    /// The dungeons being read: the threads that make their columns ask for them at once.
+    reading: HashMap<[i32; 3], Once<DungeonCells>>,
     cells: usize,
     clock: u64,
 }
@@ -1480,52 +1486,72 @@ impl AdventureGround {
     /// A placed dungeon's portals ([`PortalPlan::of`] with its cells), worked out once a ground: a
     /// big dungeon's walks take a world's thread tens of milliseconds.
     pub fn dungeon_portals(&self, dungeon: &PlacedDungeon) -> Arc<PortalPlan> {
-        let memo = || (self.dungeons.portals.lock()).unwrap_or_else(PoisonError::into_inner);
-        if let Some(found) = memo().get(&dungeon.origin) {
-            return Arc::clone(found);
-        }
-        let began = std::time::Instant::now();
-        let plan = Arc::new(PortalPlan::of(dungeon, &self.dungeon_cells(dungeon)));
-        let ms = began.elapsed().as_secs_f64() * 1000.0;
-        tracing::debug!(kit = %dungeon.kit.name, ms, "a dungeon's portals planned");
-        memo().insert(dungeon.origin, Arc::clone(&plan));
-        plan
+        let mut memo = (self.dungeons.portals.lock()).unwrap_or_else(PoisonError::into_inner);
+        let once = Arc::clone(memo.entry(dungeon.origin).or_default());
+        drop(memo);
+        let plan = || {
+            let began = std::time::Instant::now();
+            let plan = PortalPlan::of(dungeon, &self.dungeon_cells(dungeon));
+            let ms = began.elapsed().as_secs_f64() * 1000.0;
+            tracing::debug!(kit = %dungeon.kit.name, ms, "a dungeon's portals planned");
+            Arc::new(plan)
+        };
+        Arc::clone(once.get_or_init(plan))
+    }
+
+    /// The dungeons in the map column at `origin` whose portals nobody has asked for yet, each
+    /// given once: a ground thread plans them before a player comes near
+    /// ([`AdventureGround::dungeon_portals`]).
+    pub(crate) fn dungeons_to_plan(&self, origin: [i32; 2]) -> Vec<Arc<PlacedDungeon>> {
+        let near = self.dungeons_by_column(origin);
+        let top = origin.map(|v| v + COLUMN_EDGE - 1);
+        let within = near.iter().filter(|dungeon| dungeon.meets(origin, top, 0));
+        let mut memo = (self.dungeons.portals.lock()).unwrap_or_else(PoisonError::into_inner);
+        let new = within.filter(|dungeon| match memo.entry(dungeon.origin) {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(entry) => {
+                entry.insert(Once::default());
+                true
+            }
+        });
+        new.cloned().collect()
     }
 
     /// A placed dungeon's cells, kept within the ground's budget of cells (its memo of cells).
     pub fn dungeon_cells(&self, dungeon: &PlacedDungeon) -> Arc<DungeonCells> {
         let key = dungeon.origin;
-        if let Some(found) = self
-            .dungeons
-            .cells
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(key)
-        {
-            return found;
-        }
-        let pads = self.shrines.outposts.as_ref();
-        let cells = Arc::new(
-            dungeon
-                .cells(self.dungeons.kits.source().as_ref(), true)
-                .or_else(|error| match pads {
-                    Some(pads) if pads.named(&dungeon.kit.name).is_some() => {
-                        dungeon.cells(pads.source().as_ref(), true)
-                    }
-                    _ => Err(error),
-                })
-                .unwrap_or_else(|error| {
-                    tracing::warn!(kit = %dungeon.kit.name, %error, "a dungeon's pieces did not read; it stands bare");
-                    DungeonCells::default()
-                }),
-        );
+        let memo = || (self.dungeons.cells.lock()).unwrap_or_else(PoisonError::into_inner);
+        let once = {
+            let mut memo = memo();
+            if let Some(found) = memo.get(key) {
+                return found;
+            }
+            Arc::clone(memo.reading.entry(key).or_default())
+        };
+        let cells = Arc::clone(once.get_or_init(|| Arc::new(self.read_cells(dungeon))));
         let len = cells.len();
-        self.dungeons
-            .cells
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .put(key, &cells, len, self.dungeons.tuning.cells_budget);
+        let mut memo = memo();
+        if memo.reading.remove(&key).is_some() {
+            memo.put(key, &cells, len, self.dungeons.tuning.cells_budget);
+        }
         cells
+    }
+
+    /// The cells of a placed dungeon read from its pieces; none where they do not read.
+    fn read_cells(&self, dungeon: &PlacedDungeon) -> DungeonCells {
+        let pads = self.shrines.outposts.as_ref();
+        dungeon
+            .cells(self.dungeons.kits.source().as_ref(), true)
+            .or_else(|error| match pads {
+                Some(pads) if pads.named(&dungeon.kit.name).is_some() => {
+                    dungeon.cells(pads.source().as_ref(), true)
+                }
+                _ => Err(error),
+            })
+            .unwrap_or_else(|error| {
+                tracing::warn!(kit = %dungeon.kit.name, %error, "a dungeon's pieces did not read; it stands bare");
+                DungeonCells::default()
+            })
     }
 
     /// The objects a placed dungeon's pieces place ([`PlacedDungeon::objects`]), read as its cells

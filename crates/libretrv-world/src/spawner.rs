@@ -1,6 +1,8 @@
 //! Mobs on an adventure world's open ground. Each map column gets its residents once, when it is
 //! first made for the world, and keeps them while the world is loaded.
 
+mod lay;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -13,6 +15,8 @@ use crate::events::EntityId;
 use crate::mobs::{MobRole, MobSeed};
 use crate::worldgen::mix;
 use crate::worlds::{Biome, Realm, Recipe, ZoneRecipe};
+
+pub(crate) use lay::Lay;
 
 /// The tag that makes a prefab's mob a world boss wherever it is born (the dragoni, the giant
 /// terracotta, the t-rex and the candy egg keeper carry it, 0xD4).
@@ -1559,7 +1563,11 @@ pub(crate) struct Spawner {
     memo: PointMemo,
     /// The world's residents of a spot of their own ([`flakbeard`]), each laid with the column
     /// that holds it; `None` until the world's first column is laid.
-    pub(crate) placed: Option<Vec<Resident>>,
+    placed: Option<Vec<Resident>>,
+    /// The columns a ground thread is laying, at most one laying at a time.
+    ahead: Option<lay::Ahead>,
+    /// Since when the check has waited for it ([`Spawner::waits_for`]).
+    waiting: Option<Instant>,
 }
 
 /// What a point's wake reads ([`Spawner::wake`]).
@@ -1615,23 +1623,25 @@ impl Spawner {
     }
 
     /// The column at `origin` populated ([`populate`], [`props`]).
-    pub(crate) fn lay_column(&mut self, origin: [i32; 2], ground: &dyn Ground, laying: &Laying) {
+    #[cfg(test)]
+    fn lay_column(&mut self, origin: [i32; 2], ground: &dyn Ground, laying: &Laying) {
         let named = props_with(origin, ground, laying, &mut self.memo);
+        let residents = populate_with(origin, ground, laying, &mut self.memo);
+        self.settle_column(origin, named, residents);
+    }
+
+    /// The column at `origin` populated with `residents` and the world's own there
+    /// ([`Spawner::placed`]), those killed before dead, the points not born not woken yet; `named`
+    /// its named points.
+    fn settle_column(&mut self, origin: [i32; 2], named: Vec<Prop>, mut residents: Vec<Resident>) {
         if !named.is_empty() {
             self.props.insert(origin, named);
         }
-        let mut residents = populate_with(origin, ground, laying, &mut self.memo);
         let placed = self.placed.iter().flatten();
         let held = |resident: &&Resident| {
             crate::column_origin(resident.home[0], resident.home[2]) == origin
         };
         residents.extend(placed.filter(held).cloned());
-        self.settle_column(origin, residents);
-    }
-
-    /// The column at `origin` populated with `residents`, those killed before dead, the points not
-    /// born not woken yet.
-    pub(crate) fn settle_column(&mut self, origin: [i32; 2], residents: Vec<Resident>) {
         let column = residents
             .into_iter()
             .map(|resident| {

@@ -1,6 +1,5 @@
 //! Carves the Cursed Skylands' lots and kits (pipeline stages 6 and 7), in this order.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use libretrv_content::kiwi::Cell;
@@ -40,7 +39,7 @@ impl AdventureGround {
         let kits = self.dungeons_covering(x, z, 0);
         kits.iter().fold(made, |made, kit| {
             let cells = self.dungeon_cells(kit);
-            let column = with_head_room(kit, cells.column(x, z), &made, x, z);
+            let column = with_head_room(kit, cells.column(x, z).collect(), &made, x, z);
             made.built(&column, cells.records(x, z))
         })
     }
@@ -48,25 +47,23 @@ impl AdventureGround {
 
 /// `column`, the cells of `kit` in the block column `(x, z)`, with air over a portal's spot on
 /// its top where `made` holds a block there, so that a player taken there has room for his head.
-fn with_head_room<'a>(
+fn with_head_room(
     kit: &PlacedDungeon,
-    column: &'a [(i32, Option<Cell>)],
+    mut column: Vec<(i32, Option<Cell>)>,
     made: &Made,
     x: i32,
     z: i32,
-) -> Cow<'a, [(i32, Option<Cell>)]> {
+) -> Vec<(i32, Option<Cell>)> {
     let Some(&(top, None)) = column.last() else {
-        return Cow::Borrowed(column);
+        return column;
     };
     let portal = |spot: Spot| matches!(spot, Spot::Teleporter | Spot::Completion | Spot::Exit);
-    if !holds_block(made.cell(top + 1))
-        || !(kit.spots().iter()).any(|&(spot, at)| portal(spot) && at == [x, top, z])
+    if holds_block(made.cell(top + 1))
+        && (kit.spots().iter()).any(|&(spot, at)| portal(spot) && at == [x, top, z])
     {
-        return Cow::Borrowed(column);
+        column.push((top + 1, None));
     }
-    let mut room = column.to_vec();
-    room.push((top + 1, None));
-    Cow::Owned(room)
+    column
 }
 
 /// The lot whose floor is `floor` carved in the block column whose cells are `cells`, rising, with

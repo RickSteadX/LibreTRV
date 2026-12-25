@@ -551,7 +551,7 @@ impl AdventureGround {
     pub(super) fn shrine_column(&self, x: i32, z: i32) -> ShrineColumn {
         let (mut cells, mut records) = (Vec::new(), Vec::new());
         for shrine in self.shrines.meeting([x, z], [x, z], 0) {
-            cells.extend_from_slice(shrine.cells.column(x, z));
+            cells.extend(shrine.cells.column(x, z));
             records.extend_from_slice(shrine.cells.records(x, z));
         }
         (cells, records)
@@ -587,7 +587,7 @@ fn protected_and_lifted(cells: DungeonCells) -> DungeonCells {
         let mut out: Vec<(i32, Option<Cell>)> = carves.copied().collect();
         out.extend(solid.into_iter().map(|(y, cell)| (y, Some(cell))));
         out.sort_unstable_by_key(|(y, _)| *y);
-        *column = out;
+        out
     })
 }
 
@@ -644,7 +644,7 @@ fn cells_digest(cells: &DungeonCells, dungeon: &PlacedDungeon) -> u64 {
     let ([x0, z0], [x1, z1]) = dungeon.extent();
     for x in x0..=x1 {
         for z in z0..=z1 {
-            for &(y, cell) in cells.column(x, z) {
+            for (y, cell) in cells.column(x, z) {
                 let (kind, data) = cell.map_or((0, 0), |cell| (cell.kind, cell.data));
                 fnv(&mut digest, &y.to_le_bytes());
                 fnv(&mut digest, &kind.to_le_bytes());

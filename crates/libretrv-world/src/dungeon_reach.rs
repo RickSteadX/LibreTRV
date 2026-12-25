@@ -3,6 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use libretrv_content::kiwi::Cell;
+
 use crate::block_kinds::{CellClass, hardness, variant};
 use crate::dungeon_runs::{Gated, Portal, boss_of};
 use crate::dungeons::{DungeonCells, PlacedDungeon, Spot};
@@ -51,6 +53,13 @@ const SIDES: [[i32; 3]; 6] = [
     [0, 0, -1],
 ];
 
+/// A player passes the cell.
+const PASSES: u8 = 1;
+/// It is air, a player's place to stand in.
+const AIR: u8 = 2;
+/// A player stands on it.
+const FLOOR: u8 = 4;
+
 /// Where a player walks in a dungeon: its box, a cell wider all round, and what
 /// each cell of it is.
 pub struct DungeonReach {
@@ -63,12 +72,8 @@ pub struct DungeonReach {
     quests: Vec<[i32; 3]>,
     /// The cell above the root's plug, its entrance ([`crate::dungeon_runs::start_of`]).
     entrance: [i32; 3],
-    /// Whether a player passes the cell.
-    passes: Vec<bool>,
-    /// Whether it is air, a player's place to stand in.
-    air: Vec<bool>,
-    /// Whether a player stands on it.
-    floor: Vec<bool>,
+    /// What each cell is: [`PASSES`], [`AIR`] and [`FLOOR`].
+    cells: Vec<u8>,
     /// The part a walk joins it to, counted from 1; 0 where no player passes.
     part: Vec<u32>,
     /// By part: whether it is the open air's.
@@ -78,6 +83,7 @@ pub struct DungeonReach {
     /// By part: whether it is the boss's room.
     room: Vec<bool>,
     /// By cell: the gate it belongs to, counted from 1 ([`DungeonReach::of_room`]); 0 for none.
+    /// Empty where it has no gate.
     gate: Vec<u32>,
 }
 
@@ -162,14 +168,12 @@ impl DungeonReach {
                 .map(|(_, at)| at)
                 .collect(),
             entrance: [origin_x, origin_y + 1, origin_z],
-            passes: vec![false; total],
-            air: vec![false; total],
-            floor: vec![false; total],
+            cells: vec![0; total],
             part: vec![0; total],
             open: Vec::new(),
             stands: Vec::new(),
             room: Vec::new(),
-            gate: vec![0; total],
+            gate: vec![0; if gates.is_empty() { 0 } else { total }],
         };
         for (number, gated) in (1..).zip(gates) {
             for at in &gated.cells {
@@ -178,35 +182,26 @@ impl DungeonReach {
                 }
             }
         }
+        // Outside the dungeon's cells, the open air over the floor.
+        let [row, rows, _] = reach.strides();
+        for (at, cells) in reach.cells.chunks_exact_mut(row).enumerate() {
+            // A row's height in the box: the conversion is exact.
+            let y = low[1] + (at % rows) as i32;
+            if ground.is_none_or(|floor| y > floor) {
+                cells.fill(PASSES | AIR);
+            }
+        }
         for x in low[0]..=high[0] {
             for z in low[2]..=high[2] {
-                // Outside the column's cells, the open air over the floor.
-                for y in low[1]..=high[1] {
-                    let over = ground.is_none_or(|floor| y > floor);
-                    reach.set([x, y, z], over, over, false);
-                }
-                for &(y, cell) in cells.column(x, z) {
-                    let (passes, air, floor) = match cell {
-                        None => (true, true, false),
-                        Some(cell) => {
-                            let class = CellClass::of(cell.kind);
-                            let opens = matches!(cell.kind, BARRICADE_KIND | VANISHING_KIND);
-                            let breaks = hardness(cell.kind, variant(cell.data))
-                                <= BLOCK_TOOL_POWER
-                                && !crate::columns::is_protected_cell(cell);
-                            (
-                                !class.collides() || opens || breaks,
-                                false,
-                                class.walk_solid(),
-                            )
-                        }
-                    };
-                    reach.set([x, y, z], passes, air, floor);
+                for (y, cell) in cells.column(x, z) {
+                    if let Some(index) = reach.index([x, y, z]) {
+                        reach.cells[index] = cell.map_or(PASSES | AIR, what_of);
+                    }
                 }
             }
         }
         let parts = reach.join();
-        reach.open = reach.parts_of(&reach.sides(), parts);
+        reach.open = reach.open_parts(parts);
         if let Some(boss) = reach.boss {
             reach.stands = reach.place_of(boss);
             reach.room = reach.parts_of(&reach.stands, parts);
@@ -214,35 +209,89 @@ impl DungeonReach {
         reach
     }
 
-    /// Marks each passing cell with the part a walk joins it to; the number of parts.
+    /// The cells of a row (along x), the rows of a layer (along y) and the cells of a layer.
+    fn strides(&self) -> [usize; 3] {
+        let [sx, sy, _] = self.size.map(|v| usize::try_from(v).unwrap_or(0));
+        [sx, sy, sx * sy]
+    }
+
+    /// The gate of the cell at `index`, 0 for none.
+    fn gate_of(&self, index: usize) -> u32 {
+        self.gate.get(index).copied().unwrap_or(0)
+    }
+
+    /// Marks each passing cell with the part a walk joins it to; the number of parts. It goes by
+    /// runs along x: a big dungeon's box holds millions of cells, most of them air.
     fn join(&mut self) -> usize {
-        let [sx, sy, sz] = self.size;
+        let [row, _, layer] = self.strides();
+        let total = self.part.len();
         let mut parts = 0;
-        let mut stack: Vec<[i32; 3]> = Vec::new();
-        for start in 0..self.part.len() {
-            if !self.passes[start] || self.part[start] != 0 {
+        let mut seeds: Vec<usize> = Vec::new();
+        for start in 0..total {
+            if self.cells[start] & PASSES == 0 || self.part[start] != 0 {
                 continue;
             }
             parts += 1;
-            self.part[start] = parts;
-            stack.push(self.at(start));
-            while let Some([x, y, z]) = stack.pop() {
-                for [dx, dy, dz] in SIDES {
-                    let next = [x + dx, y + dy, z + dz];
-                    let d: [i32; 3] = std::array::from_fn(|axis| next[axis] - self.low[axis]);
-                    if d[0] < 0 || d[1] < 0 || d[2] < 0 || d[0] >= sx || d[1] >= sy || d[2] >= sz {
-                        continue;
-                    }
-                    let index = usize::try_from((d[2] * sy + d[1]) * sx + d[0]).unwrap_or(0);
-                    let same = self.gate[index] == self.gate[start];
-                    if self.passes[index] && self.part[index] == 0 && same {
-                        self.part[index] = parts;
-                        stack.push(next);
+            let gate = self.gate_of(start);
+            let free = |reach: &Self, index: usize| {
+                reach.cells[index] & PASSES != 0
+                    && reach.part[index] == 0
+                    && reach.gate_of(index) == gate
+            };
+            seeds.push(start);
+            while let Some(seed) = seeds.pop() {
+                if self.part[seed] != 0 {
+                    continue;
+                }
+                let first = seed - seed % row;
+                let (mut from, mut to) = (seed, seed + 1);
+                while from > first && free(self, from - 1) {
+                    from -= 1;
+                }
+                while to < first + row && free(self, to) {
+                    to += 1;
+                }
+                self.part[from..to].fill(parts);
+                // The runs beside it, over and under it and along z.
+                let up = seed % layer + row < layer;
+                let beside = [
+                    up.then(|| from + row),
+                    (seed % layer >= row).then(|| from - row),
+                    (seed + layer < total).then(|| from + layer),
+                    (seed >= layer).then(|| from - layer),
+                ];
+                for next in beside.into_iter().flatten() {
+                    let mut inside = false;
+                    for index in next..next + (to - from) {
+                        let is_free = free(self, index);
+                        if is_free && !inside {
+                            seeds.push(index);
+                        }
+                        inside = is_free;
                     }
                 }
             }
         }
         usize::try_from(parts).unwrap_or(0)
+    }
+
+    /// By part, of `parts`: whether it is the open air's, met on the box's sides and top.
+    fn open_parts(&self, parts: usize) -> Vec<bool> {
+        let [row, rows, layer] = self.strides();
+        let mut open = vec![false; parts + 1];
+        let last = (self.part.len() / layer.max(1)).saturating_sub(1);
+        for (at, row_parts) in self.part.chunks_exact(row).enumerate() {
+            let (y, z) = (at % rows, at / rows);
+            let whole = z == 0 || z == last || y == rows - 1;
+            let ends = [row_parts[0], row_parts[row - 1]];
+            let met = if whole { row_parts } else { &ends[..] };
+            for &part in met {
+                open[usize::try_from(part).unwrap_or(0)] = true;
+            }
+        }
+        // No player passes the cells of part 0.
+        open[0] = false;
+        open
     }
 
     /// By part, of `parts`: whether one of `cells` is in it.
@@ -273,7 +322,7 @@ impl DungeonReach {
     /// Where the boss whose spot is `boss` stands: the spot, or, in a block, the open cells nearest
     /// it within [`BURIED_REACH`] (a layout's later piece may write a block over a spot).
     fn place_of(&self, boss: [i32; 3]) -> Vec<[i32; 3]> {
-        let passes = |at: [i32; 3]| self.index(at).is_some_and(|index| self.passes[index]);
+        let passes = |at: [i32; 3]| self.is(at, PASSES);
         if passes(boss) {
             return vec![boss];
         }
@@ -294,12 +343,9 @@ impl DungeonReach {
         at_nearest.map(|(_, at)| at).collect()
     }
 
-    fn set(&mut self, at: [i32; 3], passes: bool, air: bool, floor: bool) {
-        if let Some(index) = self.index(at) {
-            self.passes[index] = passes;
-            self.air[index] = air;
-            self.floor[index] = floor;
-        }
+    /// Whether the cell at `at` is `what`; false outside the box.
+    fn is(&self, at: [i32; 3], what: u8) -> bool {
+        (self.index(at)).is_some_and(|index| self.cells[index] & what != 0)
     }
 
     /// The boss's spot, if the dungeon has one.
@@ -507,8 +553,8 @@ impl DungeonReach {
     #[must_use]
     pub fn stands(&self, at: [f32; 3]) -> bool {
         let [x, y, z] = cell_of(at);
-        let air = |y| self.index([x, y, z]).is_some_and(|index| self.air[index]);
-        let floor = |y| self.index([x, y, z]).is_some_and(|index| self.floor[index]);
+        let air = |y| self.is([x, y, z], AIR);
+        let floor = |y| self.is([x, y, z], FLOOR);
         air(y) && air(y + 1) && (floor(y - 1) || floor(y - 2))
     }
 
@@ -536,14 +582,10 @@ impl DungeonReach {
     pub fn stands_near(&self, near: [i32; 3], taken: &[[i32; 3]]) -> Vec<[i32; 3]> {
         let across = |a: [i32; 3], b: [i32; 3]| (a[0] - b[0]).abs().max((a[2] - b[2]).abs());
         let fits = |at: [i32; 3], gap: i32| taken.iter().all(|&other| across(at, other) >= gap);
-        let cells = 0..self.part.len();
-        let cells = cells.filter(|&index| self.part[index] != 0 && self.gate[index] == 0);
-        let stands = cells.filter_map(|index| {
-            let at = self.at(index);
-            let up = self.index([at[0], at[1] + 1, at[2]])?;
-            let down = self.index([at[0], at[1] - 1, at[2]])?;
-            (self.air[index] && self.air[up] && self.floor[down] && fits(at, 1)).then_some(at)
-        });
+        let stands = (self.standing())
+            .filter(|&index| self.gate_of(index) == 0)
+            .map(|index| self.at(index))
+            .filter(|&at| fits(at, 1));
         let distance = |at: &[i32; 3]| {
             let [dx, dy, dz] = std::array::from_fn(|axis| at[axis] - near[axis]);
             dx * dx + (CLIMB * dy).pow(2) + dz * dz
@@ -553,22 +595,29 @@ impl DungeonReach {
         stands
     }
 
+    /// The cells a player stands in: air a walk meets with air over it and a floor under it.
+    fn standing(&self) -> impl Iterator<Item = usize> + '_ {
+        let [row, rows, _] = self.strides();
+        (0..self.part.len())
+            .filter(|&index| self.cells[index] & AIR != 0 && self.part[index] != 0)
+            .filter(move |&index| {
+                let y = index / row % rows;
+                y > 0
+                    && y + 1 < rows
+                    && self.cells[index - row] & FLOOR != 0
+                    && self.cells[index + row] & AIR != 0
+            })
+    }
+
     fn stand_near(&self, parts: &[bool], near: [i32; 3], taken: &[[i32; 3]]) -> Option<[i32; 3]> {
         let mut avoid: Vec<[i32; 3]> = taken.to_vec();
         avoid.extend(self.boss);
         let across = |a: [i32; 3], b: [i32; 3]| (a[0] - b[0]).abs().max((a[2] - b[2]).abs());
         let fits = |at: [i32; 3], gap: i32| avoid.iter().all(|&other| across(at, other) >= gap);
-        let stands = (0..self.part.len())
-            .filter(|&index| {
-                self.part[index] != 0 && parts[usize::try_from(self.part[index]).unwrap_or(0)]
-            })
-            .filter_map(|index| {
-                let at = self.at(index);
-                let up = self.index([at[0], at[1] + 1, at[2]])?;
-                let down = self.index([at[0], at[1] - 1, at[2]])?;
-                (self.air[index] && self.air[up] && self.floor[down]).then_some(at)
-            });
-        let stands: Vec<[i32; 3]> = stands.collect();
+        let stands: Vec<[i32; 3]> = (self.standing())
+            .filter(|&index| parts[usize::try_from(self.part[index]).unwrap_or(0)])
+            .map(|index| self.at(index))
+            .collect();
         // A climb costs more than a walk: a player jumps a block at a time.
         let distance = |at: &[i32; 3]| {
             let [dx, dy, dz] = std::array::from_fn(|axis| at[axis] - near[axis]);
@@ -596,22 +645,16 @@ impl DungeonReach {
         let [x, y, z] = [x, y, z].map(|v| i32::try_from(v).unwrap_or(0));
         [x + self.low[0], y + self.low[1], z + self.low[2]]
     }
+}
 
-    /// The cells on the box's sides and top: the open air around the dungeon.
-    fn sides(&self) -> Vec<[i32; 3]> {
-        let [sx, sy, sz] = self.size;
-        let mut sides = Vec::new();
-        for z in 0..sz {
-            for y in 0..sy {
-                for x in 0..sx {
-                    if x == 0 || z == 0 || x == sx - 1 || z == sz - 1 || y == sy - 1 {
-                        sides.push([x + self.low[0], y + self.low[1], z + self.low[2]]);
-                    }
-                }
-            }
-        }
-        sides
-    }
+/// What the cell `cell` of a dungeon is to a player.
+fn what_of(cell: Cell) -> u8 {
+    let class = CellClass::of(cell.kind);
+    let opens = matches!(cell.kind, BARRICADE_KIND | VANISHING_KIND);
+    let breaks = hardness(cell.kind, variant(cell.data)) <= BLOCK_TOOL_POWER
+        && !crate::columns::is_protected_cell(cell);
+    let passes = !class.collides() || opens || breaks;
+    (if passes { PASSES } else { 0 }) | (if class.walk_solid() { FLOOR } else { 0 })
 }
 
 /// The cell a place stands in.

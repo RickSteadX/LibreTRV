@@ -691,6 +691,28 @@ impl ColumnData {
         })
     }
 
+    /// The column of generated ground at `origin` whose blob without edits is `blob`
+    /// ([`ColumnData::encode`]), its chunks' cells unpacked as [`ColumnData::generated_below`]
+    /// keeps them.
+    fn of_blob(origin: [i32; 2], blob: &[u8]) -> Result<Self, WorldError> {
+        let bad = |error: kiwi::KiwiError| {
+            WorldError::InvalidContent(format!("a kept map column does not decode: {error}"))
+        };
+        let column = kiwi::inflate_column(blob).map_err(bad)?;
+        let column = KiwiColumn::decode(&column).map_err(bad)?;
+        let shell = KiwiShell::of(&column);
+        let unpacked = |cells| ChunkStore::Plain(Box::new(cells));
+        let cells = column.chunks.into_iter().map(|chunk| chunk.cells);
+        Ok(Self {
+            origin,
+            shell,
+            cells: cells.map(|cells| cells.map(unpacked)).collect(),
+            owner: None,
+            apply_owner: false,
+            captured: false,
+        })
+    }
+
     /// A column that came from no capture, at `origin`, whose cell at column-local `(x, y, z)` is
     /// `cell(x, y, z)`, with a shell from `template`, its corners from `tint`
     /// ([`TintField::chunk_floats`]) when given; it has no owner.
@@ -1602,6 +1624,7 @@ impl Beyond {
 }
 
 /// Where the cells of one origin come from ([`ColumnSet::spot`]).
+#[derive(Clone, Copy)]
 enum Spot<'a> {
     /// A column the model holds: the set's own, or the flat one.
     Column(&'a Arc<ColumnData>),
@@ -2572,6 +2595,10 @@ struct Warming {
 /// unmade: the stream asks again at each think while a player wants it.
 const STALE_AFTER: Duration = Duration::from_secs(2);
 
+/// A ground thread's place for work beside the columns it makes ([`ColumnTerrain::queue`]): past
+/// those of the stream's next frame.
+const BESIDE_RANK: u64 = 33;
+
 /// Takes a column out of [`Warming::making`] when the pool's job ends, panic or not, into
 /// [`Warming::failed`] unless it was made or dropped as stale.
 struct Warmed {
@@ -3022,13 +3049,27 @@ impl ColumnTerrain {
                     self.keep_classes(ClassKey::Column(origin), &data);
                     encode(&data, false, *self.inner.level.get().unwrap_or(&official))
                 };
-                let blob: Arc<[u8]> = match spot {
-                    Spot::Column(data) => encode(data, open, if fixed { 9 } else { official })?,
-                    Spot::Generated(generator) => made(generator.column(origin)?)?,
-                    Spot::Adventure(ground) => made(ground.column(origin)?)?,
-                    Spot::Pads(pads, template) => made(pads.column(origin, template)?)?,
-                    Spot::Delve(ground) => made(ground.column(origin)?)?,
-                    Spot::Geode(ground) => made(crate::geode::ground::column(ground, origin)?)?,
+                // A column of generated ground is kept without its edits as it was sent: its cells
+                // come from there, not from the ground made again.
+                let plain = MemoKey {
+                    edited: false,
+                    ..key
+                };
+                let edited = key.edited || !fresh;
+                let sent = (edited && !matches!(spot, Spot::Column(_)))
+                    .then(|| self.memo().get(&plain, &[]));
+                let blob: Arc<[u8]> = match (sent.flatten(), spot) {
+                    (Some(sent), _) => made(ColumnData::of_blob(origin, &sent)?)?,
+                    (_, Spot::Column(data)) => {
+                        encode(data, open, if fixed { 9 } else { official })?
+                    }
+                    (_, Spot::Generated(generator)) => made(generator.column(origin)?)?,
+                    (_, Spot::Adventure(ground)) => made(ground.column(origin)?)?,
+                    (_, Spot::Pads(pads, template)) => made(pads.column(origin, template)?)?,
+                    (_, Spot::Delve(ground)) => made(ground.column(origin)?)?,
+                    (_, Spot::Geode(ground)) => {
+                        made(crate::geode::ground::column(ground, origin)?)?
+                    }
                 }
                 .into();
                 let mut memo = self.memo();
@@ -3105,8 +3146,7 @@ impl ColumnTerrain {
         let Some(pool) = self.inner.pool.get() else {
             return;
         };
-        // The terrain's address tells the worlds apart.
-        let world = Arc::as_ptr(&self.inner) as usize;
+        let world = self.world();
         let now = Instant::now();
         for (rank, &origin) in (0u64..).zip(origins) {
             if self.is_ready(origin) {
@@ -3125,6 +3165,25 @@ impl ColumnTerrain {
                 }
             });
         }
+    }
+
+    /// Whether ground threads make its generated columns ([`ColumnTerrain::attach_pool`]).
+    pub(crate) fn is_pooled(&self) -> bool {
+        self.inner.pool.get().is_some()
+    }
+
+    /// Has the pool run `job` beside the columns it makes ahead of the stream
+    /// ([`ColumnTerrain::warm`]), at [`BESIDE_RANK`]; nothing without a pool.
+    pub(crate) fn queue(&self, job: impl FnOnce() + Send + 'static) {
+        if let Some(pool) = self.inner.pool.get() {
+            let (world, rank) = (self.world(), BESIDE_RANK);
+            pool.queue(Need::Ahead { world, rank }, job);
+        }
+    }
+
+    /// The terrain's address, which tells the worlds apart to the pool.
+    fn world(&self) -> usize {
+        Arc::as_ptr(&self.inner) as usize
     }
 
     /// Makes the columns at `origins` that are neither ready nor being made now, on the pool's
@@ -3168,10 +3227,26 @@ impl ColumnTerrain {
             Ok(_) => {
                 self.memo().counts.warmed += 1;
                 done.made = true;
+                self.plan_dungeons(origin);
             }
             Err(error) => {
                 tracing::warn!(?origin, %error, "a column of ground could not be made");
             }
+        }
+    }
+
+    /// Has the pool plan the portals of the dungeons in the map column at `origin`, once each: the
+    /// walks through a big one take tens of milliseconds, which the world's thread would spend as
+    /// a player comes near.
+    fn plan_dungeons(&self, origin: [i32; 2]) {
+        let Some(ground) = self.set().and_then(ColumnSet::adventure_ground) else {
+            return;
+        };
+        for dungeon in ground.dungeons_to_plan(origin) {
+            let ground = Arc::clone(ground);
+            self.queue(move || {
+                ground.dungeon_portals(&dungeon);
+            });
         }
     }
 
@@ -4559,6 +4634,39 @@ mod tests {
         assert_eq!(*blob, *kiwi::deflate_column_at(&raw, 9).unwrap());
         assert!(blob.len() <= kiwi::deflate_column(&raw).unwrap().len());
         assert_eq!(kiwi::inflate_column(&blob).unwrap(), raw);
+    }
+
+    /// An edited column of generated ground is the same bytes from its kept blob as from its
+    /// ground, with an edit in a chunk of air too and with a block entity.
+    #[test]
+    fn edited_columns_reuse_their_blob() {
+        let origin = [64, -96];
+        let cell = |kind| Cell { kind, ..AIR_CELL };
+        let floor = adventure_terrain().0.top_solid_y(70, -90).unwrap() as usize;
+        let at = |y| column_index(6, y, 6).unwrap();
+        let baked = [
+            (at(floor), cell(3)),
+            (at(floor + 1), cell(0)),
+            (at(240), cell(2)),
+        ];
+        let body: CellBody = (at(floor), Arc::from(&[30u8][..]));
+        let bodies = [body];
+        let encoded = |plain: bool, bodies: &[CellBody]| {
+            let (terrain, _) = adventure_terrain();
+            if plain {
+                terrain.encode_column(origin, false, &[]).unwrap();
+            }
+            let column = terrain.encode_column_with(origin, false, &baked, (bodies, &[]));
+            let made = terrain.memo_counts().made;
+            (column.unwrap().column, made)
+        };
+        for bodies in [&[][..], &bodies[..]] {
+            let (anew, kept) = (encoded(false, bodies), encoded(true, bodies));
+            assert_eq!((anew.1, kept.1), (1, 2));
+            assert_eq!(anew.0, kept.0);
+            let column = decode_blob(&kept.0);
+            assert_eq!(column.cell(6, 240, 6), Some(cell(2)));
+        }
     }
 
     #[test]

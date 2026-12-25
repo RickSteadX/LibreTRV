@@ -4289,13 +4289,14 @@ impl Instance {
         for mob in killed {
             self.spawner.killed(mob, now);
         }
-        self.populate_ahead();
+        if !self.spawner.take_laid() {
+            self.populate_ahead();
+        }
         if self.spawner.next_check.is_some_and(|at| now < at) {
             return Vec::new();
         }
-        self.spawner.next_check = Some(now + tuning.check);
-        self.spawner.rested(now);
         let Some(ground) = self.adventure_ground() else {
+            self.spawner.next_check = Some(now + tuning.check);
             return Vec::new();
         };
         let near: Vec<[f32; 3]> = self
@@ -4318,7 +4319,14 @@ impl Instance {
             square.map(move |[dx, dz]| [here[0] + dx * COLUMN_EDGE, here[1] + dz * COLUMN_EDGE])
         };
         let reached: Vec<[i32; 2]> = near.iter().flat_map(square).collect();
-        self.populate_columns(&reached);
+        if self.spawner.waits_for(&reached, now) {
+            return Vec::new();
+        }
+        self.spawner.next_check = Some(now + tuning.check);
+        self.spawner.rested(now);
+        if let Some(lay) = self.lay_of(reached) {
+            self.spawner.lay_now(lay);
+        }
         let fresh = std::mem::take(&mut self.spawner.laid);
         let (seed, level) = (u64::from(ground.world().seed), ground.world().tier.get());
         // Those nobody has been near for long enough go back to sleep.
@@ -4472,9 +4480,9 @@ impl Instance {
         events
     }
 
-    /// Populates up to `spawner.populate_per_tick` columns (from tuning.yaml) of the living
-    /// players' stream circles with their residents ([`Instance::populate_columns`]), ring by ring
-    /// across the players, nearest first.
+    /// Has up to `spawner.populate_per_tick` columns (from tuning.yaml) of the living players'
+    /// stream circles laid with their residents ([`crate::spawner::Spawner::lay_ahead`]), ring by
+    /// ring across the players, nearest first.
     fn populate_ahead(&mut self) {
         let budget = self.content.data.tuning().spawner.populate_per_tick;
         if budget == 0 || self.adventure_ground().is_none() {
@@ -4513,68 +4521,35 @@ impl Instance {
                 }
             }
         }
-        let whole = missing.len() < budget;
-        self.populate_columns(&missing);
+        if let Some(lay) = self.lay_of(missing) {
+            // The last of them may be on a ground thread: the next call finds whether all are laid.
+            self.spawner.lay_ahead(self.generator.columns(), lay);
+            return;
+        }
         let players = &self.sim.players;
         self.spawner
             .laid_around
             .retain(|session, _| players.contains_key(session));
-        if whole {
-            self.spawner.laid_around.extend(due);
-        }
+        self.spawner.laid_around.extend(due);
     }
 
-    /// The columns at `origins` that hold no residents yet get theirs ([`crate::spawner::populate`]).
-    fn populate_columns(&mut self, origins: &[[i32; 2]]) {
-        use crate::spawner::Laying;
-        // A club world's ground is not an adventure ground and holds no residents (none in the
-        // capture's club worlds).
-        let Some(ground) = self
-            .adventure_ground()
-            .filter(|_| !self.world.kind.is_club())
-        else {
-            return;
-        };
-        let missing = |origin: &&[i32; 2]| !self.spawner.columns.contains_key(*origin);
-        let origins: Vec<[i32; 2]> = origins.iter().filter(missing).copied().collect();
-        if origins.is_empty() {
-            return;
+    /// The laying of those of the columns `origins` that hold no residents yet
+    /// ([`crate::spawner::populate`]); `None` for none, and in a club world, whose ground is not an
+    /// adventure ground and holds no residents (none in the capture's club worlds).
+    fn lay_of(&self, mut origins: Vec<[i32; 2]>) -> Option<crate::spawner::Lay> {
+        // A square's columns overlap another's: each is laid once.
+        let mut seen = HashSet::new();
+        origins.retain(|at| !self.spawner.columns.contains_key(at) && seen.insert(*at));
+        if origins.is_empty() || self.world.kind.is_club() {
+            return None;
         }
-        let open = crate::spawner::OpenGround {
-            ground: &ground,
-            bounds: &self.config.bounds,
-        };
-        let known = &self.content.mob_kinds;
-        // A kind the world knows searches as its prefab says; every kind is known where the
-        // content holds none (tests without the install).
-        let search = |kind| match known.get(&kind) {
-            Some(kind) => Some(kind.prefab.search.unwrap_or(crate::mobs::ROSTER_SEARCH)),
-            None => known.is_empty().then_some(crate::mobs::ROSTER_SEARCH),
-        };
-        // Flakbeard's spot, once a world (crate::spawner::flakbeard).
-        if self.spawner.placed.is_none() {
-            let flakbeard = crate::spawner::flakbeard(&ground, &open, &self.content.data);
-            self.spawner.placed = Some(flakbeard.into_iter().collect());
-        }
-        let laying = Laying {
-            seed: u64::from(ground.world().seed),
+        Some(crate::spawner::Lay {
+            origins,
+            ground: self.adventure_ground()?,
+            content: Arc::clone(&self.content),
+            bounds: self.config.bounds,
             spawn: self.generator.spawn().to_array(),
-            level: ground.world().tier.get(),
-            npc_tags: ground.recipe().lists_npc_tags(),
-            quest_elites: ground.recipe().promotes_quest_elites(),
-            world_boss: ground.recipe().world_boss_share(),
-            invasion: ground.recipe().lists_invasion(),
-            data: &self.content.data,
-            search: &search,
-        };
-        for origin in origins {
-            // A square's columns overlap another's: each is laid once.
-            if self.spawner.columns.contains_key(&origin) {
-                continue;
-            }
-            self.spawner.lay_column(origin, &open, &laying);
-            self.spawner.laid += 1;
-        }
+        })
     }
 
     /// Removes the broken chests whose removal fell due by `now`: a delve's go as its devices go,

@@ -15,6 +15,9 @@ type Job = Box<dyn FnOnce() + Send>;
 /// wants a core gets it about three times as often as a ground thread.
 pub const GROUND_NICE: i32 = 5;
 
+/// The log of a job that panicked.
+const PANICKED: &str = "a ground thread's job panicked; what it was to make is made when asked for";
+
 /// When a job is needed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Need {
@@ -118,10 +121,7 @@ impl GroundPool {
                     lower_priority();
                     while let Some(job) = shared.next() {
                         if catch_unwind(AssertUnwindSafe(job)).is_err() {
-                            error!(
-                                "making a column of ground panicked; the stream makes it when it \
-                                 sends it"
-                            );
+                            error!("{PANICKED}");
                         }
                     }
                 })?;
@@ -148,7 +148,7 @@ impl GroundPool {
                 return;
             };
             if catch_unwind(AssertUnwindSafe(job)).is_err() {
-                error!("making a column of ground panicked; the stream makes it when it sends it");
+                error!("{PANICKED}");
             }
         }
     }

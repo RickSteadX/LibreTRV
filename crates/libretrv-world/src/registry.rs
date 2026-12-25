@@ -113,6 +113,33 @@ impl<'a> WorldSpec<'a> {
     }
 }
 
+/// The setup of a world just created ([`Registry::create`]), and what it was made of.
+struct Made {
+    world: WorldId,
+    seed: Option<i64>,
+    tier: Option<TierWorld>,
+    setup: InstanceSetup,
+}
+
+impl Made {
+    fn of(world: &World, spec: &WorldSpec<'_>, setup: InstanceSetup) -> Self {
+        Self {
+            world: world.id,
+            seed: spec.seed,
+            tier: spec.tier,
+            setup,
+        }
+    }
+
+    /// Whether the factory would make the same of `spec`, the stored world `row` as it loads.
+    fn serves(&self, row: &World, spec: &WorldSpec<'_>) -> bool {
+        self.world == row.id
+            && (self.seed, self.tier) == (spec.seed, spec.tier)
+            && spec.placed.is_empty()
+            && spec.terraformed.is_empty()
+    }
+}
+
 /// Supplies the terrain and settings of a world, when it is created and every time it is loaded.
 /// It must give the same terrain for the same world every time (see [`crate::TerrainGenerator`]).
 pub trait WorldFactory: Send {
@@ -870,6 +897,9 @@ pub struct Registry {
     vacant: BTreeMap<WorldId, Instant>,
     /// The initial objects of each loaded world whose setup has them, placed anew by a reset.
     initial_objects: BTreeMap<WorldId, Vec<ObjectSpec>>,
+    /// The setup of the world just created, for its load that follows ([`Registry::load`]): a
+    /// tier's ground takes a third of a second to make.
+    made: Option<Made>,
     /// The Shadow Tower stations' portals, opening or open, by world and cell
     /// ([`Registry::begin_portal`]).
     portals: BTreeMap<(WorldId, BlockPos), Portal>,
@@ -1321,6 +1351,7 @@ impl Registry {
             last_tick: None,
             vacant: BTreeMap::new(),
             initial_objects: BTreeMap::new(),
+            made: None,
             portals: BTreeMap::new(),
             logs: crate::deconstruct::SharedLogs::default(),
             served: ServedWorlds::default(),
@@ -1782,7 +1813,9 @@ impl Registry {
             tier.recipe()?.validate()?;
         }
         let setup = self.factory.setup(spec)?;
-        self.create_with(store, actor, spec, &setup)
+        let world = self.create_with(store, actor, spec, &setup)?;
+        self.made = Some(Made::of(&world, spec, setup));
+        Ok(world)
     }
 
     /// Creates the store's row of `spec`'s world, made of `setup`, and its initial protected areas.
@@ -1841,7 +1874,9 @@ impl Registry {
         seed: Option<i64>,
     ) -> Result<World, WorldError> {
         let actor = self.options.server;
-        self.create(store, actor, &WorldSpec::new(name, kind, seed))
+        let world = self.create(store, actor, &WorldSpec::new(name, kind, seed))?;
+        self.made = None;
+        Ok(world)
     }
 
     /// `trvctl world create`: like [`Registry::create_world`], audited with the admin actor.
@@ -2119,6 +2154,7 @@ impl Registry {
             })
             .collect();
         let world = self.create_with(store, actor, spec, &setup)?;
+        self.made = Some(Made::of(&world, spec, setup));
         let note = format!("after #{}", previous.id);
         store
             .worlds()
@@ -2248,11 +2284,15 @@ impl Registry {
         } else {
             Vec::new()
         };
-        let setup = self.factory.setup(&WorldSpec {
+        let spec = WorldSpec {
             placed: &placed,
             terraformed: &terraformed,
             ..WorldSpec::of_row(&row)
-        })?;
+        };
+        let setup = match self.made.take().filter(|made| made.serves(&row, &spec)) {
+            Some(made) => made.setup,
+            None => self.factory.setup(&spec)?,
+        };
         self.open(store, row, setup, &terraformed)
     }
 
@@ -7310,6 +7350,39 @@ mod tests {
         let draw = player.prediction().next_u64();
         assert_eq!(draw, seeded.next_u64());
         assert_ne!(draw, by_session.next_u64());
+    }
+
+    /// A new world's ground is made once, for its row and its load; a world loaded again gets
+    /// it anew.
+    #[test]
+    fn a_new_world_is_set_up_once() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let blocks = BlockCatalog::from_palette(&crate::test_rig::palette()).unwrap();
+        let classes = ClassCatalog::from_classes(&[crate::test_rig::class("knight")]).unwrap();
+        let content = Arc::new(WorldContent::new(blocks, classes));
+        let flat = crate::test_rig::flat_hub(&content.blocks);
+        let made = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&made);
+        let mut registry = crate::test_rig::registry(content, move |spec: &WorldSpec<'_>| {
+            count.fetch_add(1, Ordering::Relaxed);
+            flat.setup(spec)
+        });
+        let mut store = Store::open_in_memory().unwrap();
+        let world = registry
+            .tier_world(&mut store, ZoneLevel::NOVICE, 0, 7)
+            .unwrap();
+        assert!(registry.instance(world).is_some());
+        assert_eq!(made.load(Ordering::Relaxed), 1);
+        registry.unload(&mut store, world).unwrap();
+        registry.load(&mut store, world).unwrap();
+        assert_eq!(made.load(Ordering::Relaxed), 2);
+        // One not loaded at once keeps nothing.
+        let other = registry
+            .create_world(&mut store, "later", WorldKind::Adventure, Some(3))
+            .unwrap();
+        assert!(registry.made.is_none());
+        registry.load(&mut store, other.id).unwrap();
+        assert_eq!(made.load(Ordering::Relaxed), 4);
     }
 
     #[test]

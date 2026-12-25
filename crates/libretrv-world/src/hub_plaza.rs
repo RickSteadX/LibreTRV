@@ -138,9 +138,9 @@ impl PlazaStamp {
         let layout = hub_layout(&kit)?;
         Self::placed(kit, layout, source, origin, |cells| {
             let column = cells.column(floor[0], floor[1]);
-            (column.iter())
+            column
                 .filter(|(_, cell)| cell.is_some_and(|cell| cell.kind != AIR_CELL.kind))
-                .map(|(y, _)| *y)
+                .map(|(y, _)| y)
                 .max()
         })
     }
@@ -210,8 +210,8 @@ impl PlazaStamp {
         if y < self.low[1] {
             return None;
         }
-        let own = self.cells.column(x, z).iter().find(|(at, _)| *at == y);
-        Some(match own.and_then(|(_, cell)| *cell) {
+        let own = self.cells.at(x, y, z);
+        Some(match own.flatten() {
             Some(cell) if cell.kind != AIR_CELL.kind => Cell {
                 data: cell.data | NO_ITEM_CELL_BIT | PROTECTED_CELL_BIT,
                 ..cell

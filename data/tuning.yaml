@@ -84,7 +84,7 @@ dungeons:
   teleporter_delay_ms: 118    # a teleporter's TeleportTo follows its use by this; seen the sea dragon's lair (DW c6): down its top portal 118 ms after the BeginOrQueueInteraction
   quest_portal_delay_ms: 101  # a quest portal's the same
   interact_reach: 6.0         # a player this near a Cursed Skulls totem, a Dark Heart, a Shadow Tower station or a tombstone it revives uses it; about a loot cube's 7 (the Loot key); their client checks no range (of the 64 CanInteract overrides only the portal's, the NPC store's and the adventure giver's test one, 5)
-  cells_budget: 4000000       # the cells of its placed dungeons a ground keeps, and always the one being read
+  cells_budget: 8000000       # the cells of its placed dungeons a ground keeps, 8 bytes each, and always the one being read; two of the largest hold 5 million
   skull_reach: 3              # a wave's mobs stand on the free cells this many blocks or fewer around its totem, as shadow_tower.yaml's wave_reach
 
 # A Sky Realm lair's Dark Heart (libretrv_world::dark_hearts): the prism quest the Loot key or a hit starts.
