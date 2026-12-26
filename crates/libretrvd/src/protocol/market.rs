@@ -113,7 +113,8 @@ pub fn own_listings(open_slots: u32, listings: &[Listing], now: i64) -> Val {
                 Val::Bool(expired || listing.state == ListingState::Revoked),
             );
         if sold {
-            element = element.with(11, Val::Int(listing.owed));
+            // What the sale made: the client adds the fee it gets back (`FUN_1402e5760`).
+            element = element.with(11, Val::Int(listing.owed - listing.fee));
         }
         *slot = element;
     }
@@ -493,7 +494,8 @@ mod tests {
             assert_eq!(field(0, 11), None, "-1, the default");
             assert_eq!(
                 (field(3, 6), field(3, 11)),
-                (Some(Val::Bool(true)), Some(Val::Int(925)))
+                (Some(Val::Bool(true)), Some(Val::Int(900))),
+                "the 925 owed without the fee of 25"
             );
             assert_eq!(field(1, 0), None, "an empty slot");
         }

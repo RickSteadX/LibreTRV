@@ -144,12 +144,27 @@ fn listing_shows_after_minute() {
     };
     assert_eq!(search(&mut f, 30_000, "", "", &[STONE]), (0, false));
     assert_eq!(search(&mut f, 61_000, "", "", &[STONE]), (1, true));
-    assert_eq!(search(&mut f, 61_000, "Building", "", &[STONE]), (0, false));
-    assert_eq!(search(&mut f, 61_000, "Items", "", &[]), (1, true));
+    assert_eq!(
+        search(
+            &mut f,
+            61_000,
+            "$AuctionItemCategory_Building",
+            "",
+            &[STONE]
+        ),
+        (0, false)
+    );
+    assert_eq!(
+        search(&mut f, 61_000, "$AuctionItemCategory_Items", "", &[]),
+        (1, true)
+    );
     // Text the client found items for finds them; text that named none finds nothing.
     assert_eq!(search(&mut f, 61_000, "", "stone", &[STONE]), (1, true));
     assert_eq!(search(&mut f, 61_000, "", "libre", &[]), (0, false));
-    assert_eq!(search(&mut f, 61_000, "Items", "libre", &[]), (0, false));
+    assert_eq!(
+        search(&mut f, 61_000, "$AuctionItemCategory_Items", "libre", &[]),
+        (0, false)
+    );
 }
 
 /// A sale on the Marketplace, in the harness's one world (it holds no second). The buyer's flux
@@ -362,7 +377,8 @@ fn sale_moves_flux_and_item() {
                 _ => None,
             }
         });
-    assert_eq!(slot_0, Some((Some(Val::Bool(true)), Some(Val::Int(925)))));
+    // What it made without the 25 fee, which the client adds.
+    assert_eq!(slot_0, Some((Some(Val::Bool(true)), Some(Val::Int(900)))));
 
     // Her claim pays the 925 once, and frees the slot.
     let claim = (SlotAsk::Claim, 7, 0);

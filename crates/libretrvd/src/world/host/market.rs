@@ -51,36 +51,47 @@ enum Category {
     Collection(i64),
 }
 
+/// The client's name for the collection type `id` in its text key, `$CollectionType_<name>`
+/// (`FUN_1405a6c50`).
+fn collection_key(id: i64) -> Option<&'static str> {
+    use collection_type as kind;
+    Some(match id {
+        kind::EQUIPMENT_APPEARANCE => "Styles",
+        kind::RECIPE => "Recipes",
+        kind::MOUNT => "Mounts",
+        kind::PET => "Allies",
+        kind::SKIN => "Costumes",
+        kind::CART => "MagRiders",
+        kind::FLASK => "Flasks",
+        kind::WINGS => "Wings",
+        kind::TOME => "Tomes",
+        kind::BOAT => "Ships",
+        kind::SAIL => "Sails",
+        kind::FISHING_POLE => "FishingPoles",
+        kind::FISH => "Fish",
+        kind::FLASK_EFFECT => "Emblems",
+        kind::BADGE => "Badges",
+        kind::AURA => "Auras",
+        kind::GEODE_COMPANION => "GeodeCompanions",
+        kind::SECONDARY_SKIN => "SecondarySkin",
+        kind::MEMENTO => "Memento",
+        _ => return None,
+    })
+}
+
 impl Category {
-    /// The Item Type `chosen` names among `auction`'s categories: by its exe name, ASCII case
-    /// ignored, or by its value. `None` for an empty one, any other, or a value both lists
-    /// hold. The client's form is unread, so a value is taken only when it is plain.
+    /// The Item Type `chosen` names among `auction`'s categories: the client sends the text key it
+    /// lists it under (`FUN_14054b980`). `None` for an empty one or any other.
     fn of(auction: &Auction, chosen: &str) -> Option<Self> {
-        let chosen = chosen.trim();
         let (collections, items) = &auction.categories;
-        let items = items
-            .iter()
-            .filter_map(|&id| item_category::name(id).map(|n| (id, n)));
-        let items: Vec<(i64, &'static str)> = items.collect();
-        let collections = collections
-            .iter()
-            .filter_map(|&id| collection_type::name(id).map(|name| (id, name)));
-        let collections: Vec<(i64, &'static str)> = collections.collect();
-        let named = |(_, name): &&(i64, &str)| name.eq_ignore_ascii_case(chosen);
-        if let Some(&(_, name)) = items.iter().find(named) {
-            return Some(Self::Item(name));
+        if let Some(named) = chosen.strip_prefix("$AuctionItemCategory_") {
+            let mut names = items.iter().filter_map(|&id| item_category::name(id));
+            return names.find(|&name| name == named).map(Self::Item);
         }
-        if let Some(&(id, _)) = collections.iter().find(named) {
-            return Some(Self::Collection(id));
-        }
-        let value: i64 = chosen.parse().ok()?;
-        let item = items.iter().find(|(id, _)| *id == value);
-        let collection = collections.iter().find(|(id, _)| *id == value);
-        match (item, collection) {
-            (Some(&(_, name)), None) => Some(Self::Item(name)),
-            (None, Some(&(id, _))) => Some(Self::Collection(id)),
-            _ => None,
-        }
+        let named = chosen.strip_prefix("$CollectionType_")?;
+        let mut listed = collections.iter().copied();
+        let id = listed.find(|&id| collection_key(id) == Some(named))?;
+        Some(Self::Collection(id))
     }
 
     fn holds(self, def: &ItemDef) -> bool {
