@@ -208,7 +208,7 @@ impl Instance {
     }
 
     /// Whether feet at `at` stand on a block.
-    fn stands_at(&self, at: Position) -> bool {
+    pub(crate) fn stands_at(&self, at: Position) -> bool {
         let slack = self.content().data.tuning().void.stand_slack;
         let Some(feet) = at.block().filter(|_| at.y - at.y.floor() <= slack) else {
             return false;

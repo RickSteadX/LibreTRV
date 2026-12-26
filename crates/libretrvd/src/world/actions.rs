@@ -680,7 +680,7 @@ impl Answer {
         }
     }
 
-    fn extend(&mut self, other: Self) {
+    pub(super) fn extend(&mut self, other: Self) {
         self.own.extend(other.own);
         self.others.extend(other.others);
         self.strikes.extend(other.strikes);
@@ -1447,6 +1447,19 @@ impl Actions {
         answer
     }
 
+    /// Whether it glides off a mount, a dragon, whose landing its client doesn't tell. The wings'
+    /// client dismounts them itself.
+    pub(super) fn glides_off_mount(&self) -> bool {
+        self.before_glide
+            .is_some_and(|before| before != Ride::ON_FOOT)
+    }
+
+    /// Its glide off a mount touched the ground: it ends as at a jump, as the official server ends
+    /// it on its own.
+    pub(super) fn touched_down(&mut self, entity: u64) -> Answer {
+        self.disable_wings(entity)
+    }
+
     /// Whether its move at `now` is excused from the movement checks (`host`'s `motion`).
     pub(super) fn excuses(&self, now: Instant) -> bool {
         self.excused_until.is_some_and(|until| now <= until)
@@ -1807,11 +1820,15 @@ impl Actions {
         } else if text.is_some_and(|item| {
             let def = context.items.get(item);
             def.is_some_and(|def| {
-                def.lockbox.is_some() || def.club_card.is_some() || def.dragon_soul.is_some()
+                def.lockbox.is_some()
+                    || def.club_card.is_some()
+                    || def.dragon_soul.is_some()
+                    || def.terraform.is_some()
             })
         }) {
             // A lockbox: the client opens its window and sends an `Upgrade` per open
-            // (crate::world::game); the official server sent nothing for the begin.
+            // (crate::world::game); the official server sent nothing for the begin. Nor for a
+            // terraformer's: a cancel would close the map its zone is picked on.
             true
         } else if text.is_some_and(|item| {
             let def = context.items.get(item);
@@ -1873,11 +1890,10 @@ impl Actions {
             true
         } else if path.len() <= MAX_PATH
             && (path.starts_with(BLOCK_ITEM_PREFIX)
-                || build::item_block(context.blocks, path)
-                    .is_some_and(|block| context.blocks.body(block).is_some()))
+                || build::item_block(context.blocks, path).is_some())
         {
-            // A block from the inventory, one whose cell carries a body too (a seed, a fishing
-            // pool): SetPlacement names where (crate::world::build).
+            // A block from the inventory, a seed, a fishing pool or a magrider's rail
+            // (placeable/mechanical/) too: SetPlacement names where (crate::world::build).
             self.hold(counter, Held::Block(Bytes::copy_from_slice(path)));
             true
         } else if path[..] == *net_event::DELETE_BLOCK_ITEM.as_bytes() {
@@ -3516,6 +3532,14 @@ mod tests {
         );
     }
 
+    /// A block item of another folder than the blocks'.
+    const RAIL: &str = "placeable/mechanical/monorail_track";
+
+    /// The fixture's blocks, the rail alone.
+    static RAILS: std::sync::LazyLock<BlockCatalog> = std::sync::LazyLock::new(|| {
+        BlockCatalog::from_keys([libretrv_world::BlockKey::path(RAIL)]).unwrap()
+    });
+
     /// The one held item of the fixture's catalog that places an object.
     const STATION_ITEM: &str = "placeable/crafting/workbench";
 
@@ -3564,7 +3588,7 @@ mod tests {
                 home,
                 now: self.now,
                 objects: &self.objects,
-                blocks: &BlockCatalog::default(),
+                blocks: &RAILS,
                 keys: &self.keys,
                 items: &ItemCatalog::default(),
                 prefabs: &Prefabs::default(),
@@ -3876,6 +3900,7 @@ mod tests {
         );
         // Enabled twice, the glide still ends on the mount.
         f.on(net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
+        assert!(f.actions.glides_off_mount(), "its landing ends it");
         let landed = f.on(net_event::DISABLE_WINGS_MOVEMENT, &[]).unwrap();
         assert_eq!(landed.own, mask(1));
         assert_eq!(
@@ -3892,8 +3917,9 @@ mod tests {
             off.others,
             [(vec![update(-1, None, 0)], Delivery::Reliable)]
         );
-        // A glide on foot ends on foot.
+        // A glide on foot ends on foot, as its client says.
         f.on(net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
+        assert!(!f.actions.glides_off_mount());
         let landed = f.on(net_event::DISABLE_WINGS_MOVEMENT, &[]).unwrap();
         let foot = (vec![update(-1, None, 0)], Delivery::Reliable);
         assert_eq!((landed.own, &landed.others[1]), (mask(0), &foot));
@@ -4443,8 +4469,9 @@ rings:
         };
         let block = "placeable/block/color/blue_01";
         let mut f = Fixture::new();
-        // A block item and the block tool are not cancelled; another placeable still is.
-        for (counter, path) in [(1, block), (2, net_event::DELETE_BLOCK_ITEM)] {
+        // A block item, one elsewhere too, and the block tool are not cancelled; another
+        // placeable still is.
+        for (counter, path) in [(1, block), (2, net_event::DELETE_BLOCK_ITEM), (5, RAIL)] {
             let answer = f.on(begin, &interaction(counter, path)).unwrap();
             assert!(answer.own.is_empty(), "{path}");
             assert_eq!(answer.others.len(), 1, "{path}: only the begin is shown");

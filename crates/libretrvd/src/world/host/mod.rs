@@ -4521,6 +4521,11 @@ impl WorldHost {
         self.transform_period = period;
     }
 
+    /// Whether feet at `at` stand on a block of `session`'s world.
+    pub(crate) fn stands_at(&self, session: SessionId, at: [f32; 3]) -> bool {
+        self.registry.stands_at(session, at)
+    }
+
     /// The client of `session` has loaded its world (its first `MovementUpdate`,
     /// `crate::sessions::Session::set_loaded`): mobs may fight its player from now on
     /// (`libretrv_world::Registry::client_loaded`), and its objectives of the world's kind move

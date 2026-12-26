@@ -1831,7 +1831,19 @@ async fn movement(
         }
     }
     let cave = player.instance.world.kind == libretrv_store::WorldKind::GeodeCave;
-    if let Some(answer) = entry.actions.landed(player.entity.0, update.velocity, cave) {
+    let mut answer = entry.actions.landed(player.entity.0, update.velocity, cave);
+    // A dragon flown level stands still on the vertical too: the ground under it tells.
+    if update.velocity[1] == 0.0 && entry.actions.glides_off_mount() {
+        let (session, at) = (player.session, update.position);
+        let stands = move |_: &mut _, world: &mut crate::world::host::WorldHost| {
+            world.stands_at(session, at)
+        };
+        if player.instance.host.call_world(stands).await == Ok(true) {
+            let down = entry.actions.touched_down(player.entity.0);
+            answer.get_or_insert_default().extend(down);
+        }
+    }
+    if let Some(answer) = answer {
         let own = entry
             .actions
             .carry_out(
