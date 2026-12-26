@@ -221,9 +221,8 @@ async fn captured_content_uses_trvd_ids() {
     let service_id = u64::try_from(service.field(0).unwrap().value.as_int().unwrap()).unwrap();
     let service_blob = service.field(1).unwrap().value.as_bytes().unwrap();
     assert_eq!((service_id, header_id(service_blob)), (SERVICE, SERVICE));
-    // The respawn gate open, then `OnLoginBonus`.
+    // The respawn gate open.
     conn.expect(wire::WorldEntityUpdate::TYPE_ID).await;
-    conn.expect(wire::WorldNetEvent::TYPE_ID).await;
     conn.stays_open(std::time::Duration::from_millis(100)).await;
     drop(session);
 }

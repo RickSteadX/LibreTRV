@@ -492,9 +492,8 @@ async fn secrets_never_leak() {
     world.expect(wire::World004dba16::TYPE_ID).await;
     let loaded = world.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let entity = libretrvd::reading::parse_local_player_loaded(&loaded).unwrap();
-    // The respawn gate open, then `OnLoginBonus`.
+    // The respawn gate open.
     world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
-    world.expect(wire::WorldNetEvent::TYPE_ID).await;
     let own = loaded.field(2).unwrap().value.as_bytes().unwrap();
     for marker in [NAME, CLASS_MARKER] {
         assert!(

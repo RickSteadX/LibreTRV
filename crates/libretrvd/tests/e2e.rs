@@ -305,9 +305,8 @@ async fn the_wire_framing_matches_docs_flows() {
                 &[
                     "WORLD_004DBA16",
                     "WORLD_LOCAL_PLAYER_LOADED",
-                    // The respawn gate open, then `OnLoginBonus`.
-                    "WORLD_ENTITY_UPDATE",
-                    "WORLD_NET_EVENT"
+                    // The respawn gate open.
+                    "WORLD_ENTITY_UPDATE"
                 ],
             ),
         ])

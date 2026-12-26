@@ -340,10 +340,14 @@ async fn players_see_each_other() {
     );
     assert_eq!(expect_arrival(&mut a.world).await.0, b.entity);
 
-    // A moves: A's MovementUpdate is confirmed with its own time, libretrv-world keeps the
-    // position, and B sees A's transform with A's velocity.
+    // A moves: its first MovementUpdate opens the Welcome screen, as its client has loaded. It is
+    // confirmed with its own time, libretrv-world keeps the position, and B sees A's transform
+    // with A's velocity.
     let to = [at[0] + 3.0, at[1], at[2] - 1.25];
     a.world.send(&movement_update(a.entity, to, 1234.5)).await;
+    let bonus = a.world.expect(wire::WorldNetEvent::TYPE_ID).await;
+    let (actor, name, _) = support::server_event(&bonus);
+    assert_eq!((actor, name.as_str()), (a.entity, "OnLoginBonus"));
     assert_eq!(expect_confirm(&mut a.world, a.entity).await, 1234.5);
     assert_eq!(
         expect_moved(&mut b.world).await,
@@ -953,9 +957,8 @@ async fn entry_content_is_pluggable() {
     let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let own = loaded.field(2).unwrap().value.as_bytes().unwrap();
     assert_eq!(libretrv_entity::rules::check_own_player(own), []);
-    // The respawn gate open, then `OnLoginBonus`.
+    // The respawn gate open.
     conn.expect(wire::WorldEntityUpdate::TYPE_ID).await;
-    conn.expect(wire::WorldNetEvent::TYPE_ID).await;
     let permission = conn.expect(wire::WorldPermissionState::TYPE_ID).await;
     assert_eq!(
         permission.field(0).unwrap().value.as_int(),
