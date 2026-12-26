@@ -6,8 +6,9 @@ use std::sync::{Arc, OnceLock};
 
 use libretrv_codec::RawMessage;
 use libretrv_content::tables::{
-    Category, EffectDetail, FamiliarForm, FuelDef, GRAPPLE_ATTACH_COMPONENT, NO_RIDE_COMPONENT,
-    POLYMORPH_COMPONENT, RESIZE_COMPONENT, SLOT_SWAP_COMPONENT, slot_type,
+    Category, EffectDetail, FamiliarForm, FuelDef, GRAPPLE_ATTACH_COMPONENT,
+    INTERACTION_REQUIREMENT_COMPONENT, NO_RIDE_COMPONENT, POLYMORPH_COMPONENT, RESIZE_COMPONENT,
+    SLOT_SWAP_COMPONENT, slot_type,
 };
 use libretrv_entity::{Body, UpdateBuilder, Val};
 use libretrv_world::ability_entities::{AbilityEntityView, BirthEffect, MinionView};
@@ -46,7 +47,7 @@ use crate::protocol::{self, PlotInfo};
 use crate::world::content::{
     HUB_TAG, Look, MOB_SLOTS, MinionBirth, MobCatalog, OwnIds, POLE_HIDES_WEAPON, Part,
     PlayerProfile, Standing, dressed_pieces, familiar_birth, minion_birth, minion_states_wire,
-    placed_npc_behaviour,
+    no_requirements, placed_npc_behaviour,
 };
 
 /// Where the encode table sends a frame ([`WorldHost::encode`], its Delivery column): on the
@@ -339,6 +340,13 @@ fn object_spawn(
     }
     let store = super::merchants::placed_store_component(path, cell, hub, (now, fresh));
     more.extend(store.unwrap_or_default());
+    // A stand-in of the archive's hub, as `HubEntry::with_requirements_open` has the entry's.
+    let stand_ins = &libretrv_world::golden_thread::ThreadData::builtin().stand_ins;
+    if (stand_ins.iter()).any(|row| row.npc.eq_ignore_ascii_case(path)) {
+        let mut run = UpdateBuilder::new();
+        run.push_raw(INTERACTION_REQUIREMENT_COMPONENT, no_requirements());
+        more.extend(run.bytes());
+    }
     Some(protocol::placed_object_spawn_with(
         entity.0, path, cell, turns, &more,
     ))

@@ -1197,6 +1197,17 @@ impl Parts {
     }
 }
 
+/// 0x1DE with no conditions, for a stand-in's spawn over its prefab's own
+/// ([`HubEntry::with_requirements_open`]).
+pub(crate) fn no_requirements() -> Vec<u8> {
+    let mut open = libretrv_entity::Body::new(INTERACTION_REQUIREMENT_COMPONENT)
+        .expect("0x1DE is in the schema");
+    (open.set(0, Val::List(Vec::new())))
+        .and_then(|open| open.set(1, Val::List(Vec::new())))
+        .expect("0x1DE's conditions are object arrays");
+    open.encode()
+}
+
 impl HubEntry {
     /// Builds the hub entry from the shared entry file `file` (`trv-world-entry/2`, read by
     /// [`CapturedEntryContent`]), with players built by `players`. With `starter` (a wire number),
@@ -1822,12 +1833,7 @@ impl HubEntry {
     /// stand-in's (data/golden_thread.yaml `stand_ins`). Also how many it opened.
     #[must_use]
     pub fn with_requirements_open(&self, prefab: &str) -> (Self, usize) {
-        let mut open = libretrv_entity::Body::new(INTERACTION_REQUIREMENT_COMPONENT)
-            .expect("0x1DE is in the schema");
-        (open.set(0, Val::List(Vec::new())))
-            .and_then(|open| open.set(1, Val::List(Vec::new())))
-            .expect("0x1DE's conditions are object arrays");
-        let open = open.encode();
+        let open = no_requirements();
         let mut entry = self.clone();
         let mut opened = 0;
         let inside =

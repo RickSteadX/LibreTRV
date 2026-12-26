@@ -155,6 +155,25 @@ fn special_blocks_become_joints() {
         tilt: 0,
     };
     assert_eq!((cells.cells, cells.objects), (Vec::new(), vec![open]));
+    // A matchmaker's cell is left out, and its prefab stands there as an object.
+    let gateway = blueprint::Voxel {
+        pos: [2, 0, 0],
+        block_type: MATCHMAKER,
+        colour: blueprint::Colour { r: 0, g: 0, b: 0 },
+        flags: 16,
+    };
+    let record = blueprint::BlueprintEntity {
+        pos: [2, 0, 0],
+        data: b"\x08\x07gateway\x1e".to_vec(),
+    };
+    let cells = piece_cells(&Blueprint::from_voxels([gateway], vec![record]));
+    let stands = PieceObject {
+        pos: [2, 0, 0],
+        prefab: "gateway".into(),
+        turns: 2,
+        tilt: 0,
+    };
+    assert_eq!((cells.cells, cells.objects), (Vec::new(), vec![stands]));
     let no_plug = blueprint::decode(&v3(&[([0, 0, 0], 21, [1, 2, 3, 0])])).unwrap();
     assert!(matches!(
         piece_shape("x", Path::new("x"), &no_plug),

@@ -181,6 +181,12 @@ fn placed(prefab: &str) -> Option<&'static Placed> {
     (data().placed.iter()).find(|placed| placed.prefab.eq_ignore_ascii_case(prefab))
 }
 
+/// [`placed`], but a served merchant's own catalogs in `hub` come before its row's.
+fn placed_row(prefab: &str, hub: &HubStores) -> Option<&'static Placed> {
+    let has_own = served(prefab).is_some() && hub.get(prefab).is_some();
+    placed(prefab).filter(|_| !has_own)
+}
+
 /// The `served` row of the merchant `prefab` (ASCII case ignored).
 fn served(prefab: &str) -> Option<&'static Served> {
     (merchants().iter()).find(|row| row.prefab.eq_ignore_ascii_case(prefab))
@@ -311,7 +317,7 @@ fn placed_store_catalogs(
     hub: &HubStores,
     (now, fresh): (i64, bool),
 ) -> Option<Vec<Val>> {
-    if let Some(row) = placed(prefab) {
+    if let Some(row) = placed_row(prefab, hub) {
         let mut catalogs = placed_catalogs(row, now, fresh);
         if row.one && !catalogs.is_empty() {
             let bytes = cell.into_iter().flat_map(i32::to_le_bytes);
@@ -1106,7 +1112,13 @@ impl WorldHost {
         self.store_clock.entered.insert(session);
         let held = self.store_clock.held.remove(&session).unwrap_or_default();
         for (entity, prefab, cell) in held {
-            frame.extend(placed_reset_frame(entity, &prefab, cell, now));
+            frame.extend(placed_reset_frame(
+                entity,
+                &prefab,
+                cell,
+                self.hub_stores(),
+                now,
+            ));
         }
         if !frame.is_empty() {
             self.deliver_frame(session, frame, Delivery::Reliable);
@@ -1147,7 +1159,8 @@ impl WorldHost {
         let cell = object.cell.to_array();
         if clock.entered.contains(&to) || brain.is_some() {
             let now = self.registry.wall_ms(std::time::Instant::now());
-            after.extend(placed_reset_frame(entity.0, prefab, cell, now));
+            let hub = self.hub_stores();
+            after.extend(placed_reset_frame(entity.0, prefab, cell, hub, now));
         } else {
             let held = clock.held.entry(to).or_default();
             held.push((entity.0, prefab.to_owned(), cell));
@@ -1364,11 +1377,16 @@ fn renew_keys(mut catalogs: Vec<Val>, now: i64) -> (Vec<Val>, bool) {
 /// `OnDailyReset ()`. Then the update of its 0x218 s1 f0 after the reset where its keys differ
 /// from its spawn's pre-reset ones ([`placed_catalogs`]). Seen wg: the Pinzo store's f11 and
 /// monthly limits. None for the merchants and the forge, whose keys were current.
-fn placed_reset_frame(entity: u64, prefab: &str, cell: [i32; 3], now: i64) -> Vec<RawMessage> {
+fn placed_reset_frame(
+    entity: u64,
+    prefab: &str,
+    cell: [i32; 3],
+    hub: &HubStores,
+    now: i64,
+) -> Vec<RawMessage> {
     let reset = protocol::npc_store_event(entity, ON_DAILY_RESET, "");
-    let hub = HubStores::default();
-    let fresh = placed_store_catalogs(prefab, cell, &hub, (now, true));
-    let renewed = placed_store_catalogs(prefab, cell, &hub, (now, false));
+    let fresh = placed_store_catalogs(prefab, cell, hub, (now, true));
+    let renewed = placed_store_catalogs(prefab, cell, hub, (now, false));
     let update = renewed.filter(|renewed| Some(renewed) != fresh.as_ref());
     let update = update.and_then(|catalogs| {
         protocol::npc_store_catalogs_update(entity, catalogs)
@@ -1450,6 +1468,42 @@ mod tests {
         assert_eq!(first_item(at), first_item(at));
         let kinds: BTreeSet<String> = (0..40).map(|n| first_item([n * 37, 60, -n * 11])).collect();
         assert_eq!(kinds.len(), 5, "{kinds:?}");
+    }
+
+    /// Without a hub entry, the gearcrafting merchant sells his keys at their books' prices, and
+    /// stands in the hub. An entry's catalogs of his come first.
+    #[test]
+    fn gearcrafting_merchant_without_entry_sells_keys() {
+        let prefab = "npc/hub/merchant_gearcrafting";
+        let none = HubStores::default();
+        let stores = libretrv_content::tables::NpcStores::from_stores([(prefab, 0)]);
+        assert!(shows_placed(&stores, &none, prefab));
+        let store: serde_norway::Value =
+            serde_norway::from_str(include_str!("../../../../../data/store.yaml")).unwrap();
+        let products = store["products"].as_sequence().unwrap();
+        let offers = &placed(prefab).unwrap().catalogs[0].offers;
+        assert_eq!(offers.len(), 4);
+        for offer in offers {
+            let mut booked = products.iter();
+            let booked = booked.find(|row| row["id"].as_str() == Some(&offer.currency));
+            let booked = booked.expect(&offer.currency);
+            let currency = if offer.currency_kind == CREDITS {
+                "credits"
+            } else {
+                "cubits"
+            };
+            let given = booked["items"][offer.item.as_str()].as_i64();
+            let price = booked[currency].as_i64();
+            assert_eq!((given, price), (Some(offer.count), Some(offer.cost)));
+        }
+        let sold = |hub| {
+            let catalogs = placed_store_catalogs(prefab, [0; 3], hub, (0, false)).unwrap();
+            parsed(&catalogs)[0].offers.len()
+        };
+        assert_eq!(sold(&none), 4);
+        let own = Obj::new().with(0, Val::List(Vec::new()));
+        let own = BTreeMap::from([(prefab.to_owned(), vec![Val::Obj(own)])]);
+        assert_eq!(sold(&HubStores(own)), 0);
     }
 
     /// Every fishing and Good Karma adventure crystal of the install is a plain offer of a
