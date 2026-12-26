@@ -484,3 +484,42 @@ fn fuel_pick_follows_its_data() {
     client.verify(&mut f, delegate, 4, 3);
     assert!(drain(&mut to_alice).contains(&protocol::set_combat_energy_local(41, 41)));
 }
+
+/// A player that enters is told what its fuel picker plays, and again once the picker is a new
+/// entity, as a class switch makes it.
+#[test]
+fn fuel_pick_told_at_entry_and_renewal() {
+    use libretrv_content::tables::{AbilityUse, FUEL_PICK_USE, FuelPick, UseKind, prefab_key};
+    const PICKER: &str = "abilities/zq/blast";
+    const BEAM: &str = "abilities/zq/eye_beam";
+    let ability = |path: &str, slot, kind| AbilityUse {
+        path: prefab_key(path),
+        components: vec![FUEL_PICK_USE],
+        slot_type: Some(slot),
+        kind,
+        ..AbilityUse::default()
+    };
+    let pick = FuelPick {
+        kind: 2,
+        tiers: vec![(0.0, prefab_key(BEAM))],
+        ..FuelPick::default()
+    };
+    let more = vec![ability(PICKER, 1, UseKind::FuelPick(pick))];
+    let (mut f, mut to_alice, _to_bob) = bare_picker_kit(more, Vec::new());
+    let told =
+        |f: &Fixture| protocol::active_interactable(41, bar_id(f, PICKER), &prefab_key(BEAM));
+    let alice = f.host.members[&SessionId(1)].account;
+    f.host.leave(&mut f.store, SessionId(1));
+    let (mut again, direct) = f.join(1, alice, 41);
+    assert!(direct.contains(&told(&f)));
+    drain(&mut to_alice);
+    drain(&mut again);
+    f.host.follow_fuel_picks(SessionId(1), Instant::now());
+    assert!(drain(&mut again).is_empty(), "nothing new");
+    let before = told(&f);
+    f.host.renew(SessionId(1), 0..64);
+    f.host.follow_fuel_picks(SessionId(1), Instant::now());
+    let after = told(&f);
+    assert_ne!(before, after);
+    assert_eq!(drain(&mut again), [after]);
+}

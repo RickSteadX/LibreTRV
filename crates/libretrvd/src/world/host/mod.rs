@@ -1064,9 +1064,9 @@ struct Member {
     /// Whether the client mounted while in the form. The form then ends when the client dismounts
     /// ([`WorldHost::ride_while_blocked`]).
     leaving: bool,
-    /// What the fuel pickers were last sent to play, by key; none when absent
+    /// What its client has the fuel pickers on its bar play, by entity id; `None` for none
     /// ([`WorldHost::follow_fuel_picks`]).
-    fuel_picks: BTreeMap<String, String>,
+    fuel_picks: BTreeMap<u64, Option<String>>,
     /// The use that the last picker begin started ([`WorldHost::picked_begin`]).
     picked: Option<PickedUse>,
     /// The name the others see instead of the display name ([`Join::shown_name`]).
@@ -2669,6 +2669,9 @@ impl WorldHost {
             Ok(shown) => direct.extend(self.route(shown, Some(join.session))),
             Err(error) => debug!(session = %join.session, %error, "no objects shown at the join"),
         }
+        // What its fuel pickers play, which its own entity holds at none.
+        let (picks, _) = self.fuel_picks_told(join.session);
+        direct.extend(picks.into_iter().map(Direct::Message));
         // The hub's trading posts in use, after the entry that spawned them (`trade`).
         let posts = self.posts_at_join(join.session);
         direct.extend(posts.into_iter().map(Direct::Message));
@@ -5184,6 +5187,8 @@ impl WorldHost {
         let mut reply = protocol::class_switch_reply(switch.ids.entity, wire, switch.subclass);
         reply.extend(switch.own_update());
         self.send_own(session, vec![reply]);
+        // The new class's fuel pickers, which that update made.
+        self.follow_fuel_picks(session, Instant::now());
         Ok(switch)
     }
 
@@ -8326,38 +8331,13 @@ impl WorldHost {
         direct
     }
 
-    /// After `session`'s player's fuel changed at `at`. Each fuel picker on its bar whose pick
-    /// changed tells its owner the tier it plays, or "" for none, after the event
-    /// (`FUN_1406dd2c0`, mode 1). The picked use of what it played before ends as its end would,
-    /// with no `CancelInteractionRPC` (the exe releases that use). Its client stops at the event.
-    /// A pick that does not swing outlives its use's end here, and the engine drops a second end.
+    /// After `session`'s player's fuel or bar changed at `at`: tells it what its fuel pickers play
+    /// ([`WorldHost::fuel_picks_told`]). The picked use of what a picker played before ends as its
+    /// end would, with no `CancelInteractionRPC` (the exe releases that use). Its client stops at
+    /// the event. A pick that does not swing outlives its use's end here, and the engine drops a
+    /// second end.
     fn follow_fuel_picks(&mut self, session: SessionId, at: Instant) {
-        let engine = self.engine_class(session);
-        let bar = self.usable_bar(session).filter(|_| engine);
-        let Some(member) = self.members.get(&session) else {
-            return;
-        };
-        let (entity, picked, was) = (member.entity, member.picked, member.fuel_picks.clone());
-        let (mut told, mut frame, mut ended) = (BTreeMap::new(), Vec::new(), None);
-        for (path, id) in bar.unwrap_or_default() {
-            let use_ = self.registry.content().abilities.get(&path);
-            let Some(fuel) = use_.filter(|use_| use_.fuel_pick().is_some()) else {
-                continue;
-            };
-            let now = self.fuel_reached(session, &path).pop();
-            if now.as_ref() != was.get(&path) {
-                let tier = now.as_deref().unwrap_or_default();
-                frame.push(protocol::active_interactable(entity.0, id, tier));
-                let played = |use_: &PickedUse| Some(use_.slot) == fuel.slot_type;
-                ended = picked.filter(played).or(ended);
-            }
-            told.extend(now.map(|now| (path, now)));
-        }
-        let Some(member) = self.members.get_mut(&session) else {
-            return;
-        };
-        member.fuel_picks = told;
-        member.picked.take_if(|_| ended.is_some());
+        let (frame, ended) = self.fuel_picks_told(session);
         if !frame.is_empty() {
             self.deliver_frame(session, frame, Delivery::Reliable);
         }
@@ -8370,6 +8350,40 @@ impl WorldHost {
             let events = self.registry.ability_input(session, end, at);
             self.route(events, None);
         }
+    }
+
+    /// The event for each fuel picker on `session`'s player's bar whose pick its client does not
+    /// have: the tier it plays, or "" for none (`FUN_1406dd2c0`, mode 1). A picker of a new entity
+    /// id, as a class switch makes it, is new to the client and plays none. With them the use of a
+    /// tier that a picker plays no more, taken from the member.
+    fn fuel_picks_told(&mut self, session: SessionId) -> (Vec<RawMessage>, Option<PickedUse>) {
+        let (mut told, mut frame, mut ended) = (BTreeMap::new(), Vec::new(), None);
+        let engine = self.engine_class(session);
+        let bar = self.usable_bar(session).filter(|_| engine);
+        let Some(member) = self.members.get(&session) else {
+            return (frame, ended);
+        };
+        let (entity, picked, was) = (member.entity, member.picked, member.fuel_picks.clone());
+        for (path, id) in bar.unwrap_or_default() {
+            let use_ = self.registry.content().abilities.get(&path);
+            let Some(fuel) = use_.filter(|use_| use_.fuel_pick().is_some()) else {
+                continue;
+            };
+            let now = self.fuel_reached(session, &path).pop();
+            let was = was.get(&id);
+            if now.as_ref() != was.and_then(Option::as_ref) {
+                let tier = now.as_deref().unwrap_or_default();
+                frame.push(protocol::active_interactable(entity.0, id, tier));
+                let played = |use_: &PickedUse| was.is_some() && Some(use_.slot) == fuel.slot_type;
+                ended = picked.filter(played).or(ended);
+            }
+            told.insert(id, now);
+        }
+        if let Some(member) = self.members.get_mut(&session) {
+            member.fuel_picks = told;
+            member.picked.take_if(|_| ended.is_some());
+        }
+        (frame, ended)
     }
 
     /// Logs `session`'s player's power rank and its stats as its client computes them, each as a

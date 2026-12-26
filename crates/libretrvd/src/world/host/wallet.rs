@@ -508,6 +508,10 @@ impl WorldHost {
                 .inspect_err(|error| warn!(%error, "a class an item gave not switched to"))
                 .ok()
         });
+        if switch.is_some() {
+            // Behind the switch's own update, which the connection sends first.
+            self.follow_fuel_picks(session, Instant::now());
+        }
         Some(ItemGiven {
             update: given.update,
             switch,
@@ -580,6 +584,10 @@ impl WorldHost {
         let switch = switch
             .inspect_err(|error| warn!(%error, "a bought class not switched to"))
             .ok();
+        if switch.is_some() {
+            // Behind the switch's own update, which the connection sends first.
+            self.follow_fuel_picks(session, Instant::now());
+        }
         let told = told.unwrap_or_default().into_iter();
         Ok(Some(ClassBought {
             paid,
