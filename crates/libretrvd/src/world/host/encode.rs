@@ -1146,6 +1146,18 @@ impl WorldHost {
                 frame.push(protocol::death_update(victim.0, own(*victim)));
                 vec![(frame, world)]
             }
+            WorldEvent::TombstoneShown {
+                victim,
+                killer,
+                tombstone: stone,
+            } => {
+                let sign = self.delve_epitaph(to, *victim, *killer);
+                let (id, at) = (stone.entity.0, stone.position);
+                one(
+                    protocol::tombstone_spawn(id, victim.0, at, stone.yaw, sign),
+                    world,
+                )
+            }
             WorldEvent::TombstoneGone {
                 tombstone,
                 position,

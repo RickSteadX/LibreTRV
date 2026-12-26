@@ -841,6 +841,15 @@ pub enum WorldEvent {
         /// The player entity.
         entity: EntityId,
     },
+    /// The tombstone of a player who died before the one told arrived, as its death's
+    /// [`WorldEvent::PlayerDied`] showed it to those present.
+    TombstoneShown {
+        /// The dead player's entity.
+        victim: EntityId,
+        /// The mob or player entity whose hit killed it.
+        killer: EntityId,
+        tombstone: Tombstone,
+    },
     /// A tombstone went away with its player's respawn or leave; sent to the players who were sent
     /// it, except that player ([`crate::combat`]).
     TombstoneGone {

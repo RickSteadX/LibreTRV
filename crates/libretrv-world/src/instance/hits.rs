@@ -1630,6 +1630,7 @@ impl Sim {
                 let death = self.players.get_mut(&session)?.death.as_mut();
                 if let (Some(death), Some(tombstone)) = (death, tombstone) {
                     death.tombstone = Some((tombstone, told.to_vec()));
+                    death.killer = killer;
                 }
                 // Noted for the delve hook (`crate::delves::hooks::on_player_death`).
                 self.player_deaths.push((session, fell_at));

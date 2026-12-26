@@ -464,7 +464,7 @@ impl Player {
 /// A dead player's death ([`crate::combat`]): when it died, whether its respawn is allowed and
 /// whether its gate was sent as closed until then. It also records whether a tick's effects part
 /// has ended what it held, and whether it asked to respawn before that ([`Instance::respawn`]).
-/// Last, the tombstone it left, with the players who were sent it.
+/// Last, the tombstone it left, with the players who were sent it, and who killed it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Death {
     pub(crate) at: Instant,
@@ -473,6 +473,7 @@ pub(crate) struct Death {
     pub(crate) ended: bool,
     pub(crate) asked: bool,
     pub(crate) tombstone: Option<(crate::Tombstone, Vec<SessionId>)>,
+    pub(crate) killer: EntityId,
 }
 
 impl Death {
@@ -485,6 +486,7 @@ impl Death {
             ended: false,
             asked: false,
             tombstone: None,
+            killer: crate::effects::NO_CASTER,
         }
     }
 }
@@ -5807,6 +5809,30 @@ impl Instance {
             }
         }
         waits
+    }
+
+    /// The tombstones of the players dead now for `session`'s player, who came after their deaths
+    /// ([`WorldEvent::TombstoneShown`]): it is among those told of them from here on.
+    pub(crate) fn show_tombstones(&mut self, session: SessionId) -> Vec<Outgoing> {
+        let mut shown = Vec::new();
+        for player in self.sim.players.values_mut() {
+            let victim = player.entity;
+            let Some(death) = player.death.as_mut() else {
+                continue;
+            };
+            if let Some((tombstone, told)) = &mut death.tombstone
+                && !told.contains(&session)
+            {
+                told.push(session);
+                let event = WorldEvent::TombstoneShown {
+                    victim,
+                    killer: death.killer,
+                    tombstone: *tombstone,
+                };
+                shown.push(Outgoing::new(session, event));
+            }
+        }
+        shown
     }
 
     /// Returns the removal of `tombstone`, of `session`'s player, for the players who were sent it

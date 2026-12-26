@@ -4168,6 +4168,20 @@ impl Registry {
         Ok(instance.show_mobs(session, now))
     }
 
+    /// Whether feet at `at` stand on a block of the world of `session`'s player.
+    #[must_use]
+    pub fn stands_at(&self, session: SessionId, [x, y, z]: [f32; 3]) -> bool {
+        let at = crate::geom::Position::new(x, y, z);
+        let located = self.located(session);
+        located.is_ok_and(|(_, instance)| instance.stands_at(at))
+    }
+
+    /// The tombstones standing in the world of `session`'s player as a newcomer is shown them
+    /// ([`crate::WorldEvent::TombstoneShown`]), which its reviver aims at.
+    pub fn show_tombstones(&mut self, session: SessionId) -> Result<Vec<Outgoing>, WorldError> {
+        Ok(self.located_mut(session)?.show_tombstones(session))
+    }
+
     /// Takes every spawned mob of the world of `session`'s player away (trvd: `!despawn`), the
     /// dead ones not yet gone among them, and tells every player of it where each was at `now`
     /// ([`crate::WorldEvent::MobRemoved`]).

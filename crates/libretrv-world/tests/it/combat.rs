@@ -1022,6 +1022,38 @@ fn dead_transfer_arrives_dead() {
     );
 }
 
+/// Who comes after a death is shown its tombstone once, and told when it goes.
+#[test]
+fn newcomers_are_shown_tombstones() {
+    let mut t = Harness::new();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    let now = Instant::now();
+    let died = t.registry.kill_player(SessionId(1), now).unwrap();
+    let stone = died.iter().find_map(|o| match o.event {
+        WorldEvent::PlayerDied { tombstone, .. } => tombstone,
+        _ => None,
+    });
+    let stone = stone.expect("a tombstone");
+    assert!(t.registry.show_tombstones(SessionId(1)).unwrap().is_empty());
+    t.join(2, bob);
+    let shown = t.registry.show_tombstones(SessionId(2)).unwrap();
+    let [
+        WorldEvent::TombstoneShown {
+            victim, tombstone, ..
+        },
+    ] = to(&shown, 2)[..]
+    else {
+        panic!("one tombstone: {shown:?}");
+    };
+    assert_eq!((victim, tombstone), (EntityId(1), stone));
+    assert!(t.registry.show_tombstones(SessionId(2)).unwrap().is_empty());
+    t.registry.respawn(SessionId(1), now).unwrap();
+    let back = t.registry.tick(now + TICK);
+    let gone = |event: &WorldEvent| matches!(event, WorldEvent::TombstoneGone { .. });
+    assert!(to(&back, 2).iter().any(gone));
+}
+
 #[test]
 fn kill_levels_up_class() {
     let mut t = Harness::new();
