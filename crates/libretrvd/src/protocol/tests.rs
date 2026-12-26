@@ -2010,7 +2010,7 @@ fn world_data_defaults_like_client() {
         fields: vec![
             Field {
                 number: 4,
-                value: Value::Signed(libretrv_content::varint::unzigzag(seed)),
+                value: Value::Uint(seed),
             },
             Field {
                 number: 8,

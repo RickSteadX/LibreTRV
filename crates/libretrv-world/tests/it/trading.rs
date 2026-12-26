@@ -155,7 +155,7 @@ fn listing_fee_follows_client() {
         1, 1_000, 100_000, 1_000_000, 10_000_000, 20_000_000, max_price,
     ];
     let fees = prices.map(|price| tax.fee(price));
-    assert_eq!(fees, [25, 25, 34, 148, 5_470, 32_500, 32_500]);
+    assert_eq!(fees, [50, 50, 59, 164, 2_511, 10_941, 65_000]);
     assert_eq!((tax.cut(1_000), tax.cut(1)), (100, 0));
 }
 
@@ -1083,7 +1083,7 @@ fn buy_and_claim_survive_crash() {
             )
             .unwrap();
         // The fee of the client's curve for 1,000, kept by the Marketplace until the sale.
-        assert_eq!(listing.fee, 25);
+        assert_eq!(listing.fee, 50);
         let ask = PurchaseAsk {
             id: ID,
             currency: COIN,
@@ -1101,7 +1101,7 @@ fn buy_and_claim_survive_crash() {
     let mut store = Store::open(&path).unwrap();
     assert_eq!(
         stored_by(&mut store, &[alice]),
-        tally([(STONE, 1), (COIN, 75)])
+        tally([(STONE, 1), (COIN, 50)])
     );
     assert_eq!(
         stored_by(&mut store, &[bob]),
@@ -1109,8 +1109,8 @@ fn buy_and_claim_survive_crash() {
     );
     let sold = store.market().get(ID).unwrap().unwrap();
     // Owed: the price less the 10 % cut, plus the fee back; every coin once.
-    assert_eq!((sold.state, sold.owed), (ListingState::Sold, 925));
-    assert_eq!(75 + 1_000 + 925 + 100, coins);
+    assert_eq!((sold.state, sold.owed), (ListingState::Sold, 950));
+    assert_eq!(50 + 1_000 + 950 + 100, coins);
     drop(store);
     {
         let mut t = on_market(&path);

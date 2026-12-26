@@ -24,19 +24,19 @@ fn finder_caps_5_by_team() {
     assert!(!first.contains(&far) && !first.contains(&bob) && !first.contains(&alice));
     // At random: the next pick differs.
     assert_ne!(first, rig.find(alice, &hostile, 0));
-    // All, in the source's order, for a count below 0.
-    let all = finder_of(-1, 6.0, &[HOSTILE, HURTABLE], NONE);
+    // All, in the source's order, for a count of 0.
+    let all = finder_of(0, 6.0, &[HOSTILE, HURTABLE], NONE);
     assert_eq!(rig.find(alice, &all, 0), near_mobs);
     // Hurtable alone outside PvP: the mobs, never the caster's side.
-    let hurtable = finder_of(-1, 6.0, &[HURTABLE], NONE);
+    let hurtable = finder_of(0, 6.0, &[HURTABLE], NONE);
     assert_eq!(rig.find(alice, &hurtable, 0), near_mobs);
     // A mob caster's: the players, never another mob.
     assert_eq!(rig.find(near_mobs[0], &hurtable, 0), [alice, bob]);
     // A friendly filter takes the caster's side, the caster not among them.
-    let friendly = finder_of(-4, 8.0, &[FRIENDLY], NONE);
+    let friendly = finder_of(7, 8.0, &[FRIENDLY], NONE);
     assert_eq!(rig.find(alice, &friendly, 0), [bob]);
     // A class the engine does not run passes none.
-    let unknown = finder_of(-1, 8.0, &["testunknownclass"], NONE);
+    let unknown = finder_of(0, 8.0, &["testunknownclass"], NONE);
     assert!(rig.find(alice, &unknown, 0).is_empty());
 }
 
@@ -143,10 +143,10 @@ fn big_chill_takes_five_foes() {
     );
     // The dice could leave a listed ally or far mob out: the finder's own candidates never
     // hold them, under the hostile filter or the friendly one.
-    let all = finder_of(-1, 6.0, &[HOSTILE, HURTABLE], NONE);
+    let all = finder_of(0, 6.0, &[HOSTILE, HURTABLE], NONE);
     let candidates = rig.find(alice, &all, 0);
     assert!(!candidates.contains(&ally) && !candidates.contains(&far));
-    let friendly = finder_of(-1, 6.0, &[FRIENDLY], NONE);
+    let friendly = finder_of(0, 6.0, &[FRIENDLY], NONE);
     assert!(!rig.find(alice, &friendly, 0).contains(&ally));
 }
 
@@ -178,7 +178,7 @@ fn finder_tree_tests_owner_tags() {
         shape: None,
         types: vec![0],
         everywhere: true,
-        ..in_ten(-1, Filter::class(IS_OWNER))
+        ..in_ten(0, Filter::class(IS_OWNER))
     };
     let pulses = [
         ("owned", false, in_ten(3, owned_or_owner())),
@@ -187,10 +187,10 @@ fn finder_tree_tests_owner_tags() {
         (
             "unpossessed",
             false,
-            in_ten(-1, set(true, vec![owned(), unpossessed])),
+            in_ten(0, set(true, vec![owned(), unpossessed])),
         ),
-        ("shared", false, in_ten(-1, tag("t", TagOwner::Shared))),
-        ("owner", false, in_ten(-1, owned_or_owner())),
+        ("shared", false, in_ten(0, tag("t", TagOwner::Shared))),
+        ("owner", false, in_ten(0, owned_or_owner())),
         ("far_owner", false, find_owner),
     ];
     let mut prefabs = vec![
@@ -302,10 +302,10 @@ fn type_sort_orders_before_cut() {
     };
     let friendly = Filter::class(FRIENDLY);
     let pulses = [
-        ("minions_first", true, sorted(-1, &owned_or_owner, [44, 0])),
-        ("players_first", true, sorted(-1, &owned_or_owner, [0, 44])),
+        ("minions_first", true, sorted(0, &owned_or_owner, [44, 0])),
+        ("players_first", true, sorted(0, &owned_or_owner, [0, 44])),
         ("one_creature", true, sorted(1, &friendly, [44, 0])),
-        ("friends", false, finder_of(-1, 10.0, &[FRIENDLY], NONE)),
+        ("friends", false, finder_of(0, 10.0, &[FRIENDLY], NONE)),
     ];
     let mut prefabs = vec![Prefab {
         path: path("minion"),
@@ -396,7 +396,7 @@ fn taunt_finder_turns_walkers_to_holder() {
                 tag: "t".to_owned(),
                 owner: TagOwner::Searcher,
             },
-            ..finder_of(-1, 25.0, &[], NONE)
+            ..finder_of(0, 25.0, &[], NONE)
         })),
         ..effect(
             FOCUS,

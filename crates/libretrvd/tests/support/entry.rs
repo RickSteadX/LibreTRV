@@ -172,10 +172,7 @@ pub fn shown_entity(full: &RawMessage) -> ShownEntity {
                 .and_then(|section| section.str(2))
                 .map(str::to_owned)
         }),
-        class: doc_of(0x14).and_then(|doc| match doc.root()?.get(2)? {
-            Value::Signed(class) => Some(*class),
-            other => other.as_zigzag(),
-        }),
+        class: doc_of(0x14).and_then(|doc| doc.root()?.get(2)?.as_zigzag()),
         position: transform
             .as_ref()
             .and_then(|doc| floats(doc, 0))

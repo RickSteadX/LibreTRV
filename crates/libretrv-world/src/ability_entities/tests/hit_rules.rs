@@ -25,7 +25,7 @@ fn shaped_hit_wears_wedge_tufts() {
     let shaped = |name: &str, blocks| {
         let shaped = ShapedHit {
             hit: damage.clone(),
-            finder: finder_of(-1, 6.0, &[HOSTILE, HURTABLE], NONE),
+            finder: finder_of(0, 6.0, &[HOSTILE, HURTABLE], NONE),
             blocks,
         };
         let detail = EffectDetail::ShapedHit(Box::new(shaped));
@@ -195,7 +195,7 @@ fn reapply_stacks_without_refresh() {
     });
     let shaped = EffectDetail::ShapedHit(Box::new(ShapedHit {
         hit: hit(10, ""),
-        finder: finder_of(-1, 4.0, &[HOSTILE, HURTABLE], NONE),
+        finder: finder_of(0, 4.0, &[HOSTILE, HURTABLE], NONE),
         blocks: None,
     }));
     let pulse = EffectDetail::Pulse(Pulse {
@@ -228,7 +228,7 @@ fn reapply_stacks_without_refresh() {
         effect(&path("timer"), 0x13C, 1.0, &[], timer),
         effect(&path("x"), 0x2FE, 1.0, &[], shaped),
         Prefab {
-            finder: Some(Box::new(finder_of(-1, 4.0, &[HOSTILE, HURTABLE], NONE))),
+            finder: Some(Box::new(finder_of(0, 4.0, &[HOSTILE, HURTABLE], NONE))),
             ..effect(&path("pulse"), 0x108, 1.9, &[], pulse)
         },
         effect(&path("d"), 0x5C, 1.5, &[], delayed),
@@ -421,7 +421,7 @@ fn re_apply_refreshes_first_allowed_copy() {
     let sphere = Some(MeleeShape::Sphere { radius: 4.0 });
     let prefabs = vec![
         Prefab {
-            finder: Some(Box::new(finder_of(-1, 5.0, &[HOSTILE, HURTABLE], NONE))),
+            finder: Some(Box::new(finder_of(0, 5.0, &[HOSTILE, HURTABLE], NONE))),
             ..effect(&path("p"), 0x108, 0.1, &[], pulse("b", 100.0, None))
         },
         effect(&path("b"), 0x110, f32::MIN, &[], stats()),

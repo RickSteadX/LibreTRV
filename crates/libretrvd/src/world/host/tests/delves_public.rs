@@ -336,7 +336,7 @@ async fn queue_groups_into_one_delve() {
     let Value::Object(row) = &entries[0].1 else {
         panic!("no row");
     };
-    // {class, DPD f9 = 0 + 3, f5 0, f6 0, power rank}: f1 travels unzigzagged (3 reads -2).
+    // {class, DPD f9 = 0 + 3, f5 0, f6 0, power rank}: f1 is a uint.
     let id = a.id();
     let class = hub.host.call_world(move |_, host| {
         let world = host.registry().world_of(id)?;
@@ -350,7 +350,7 @@ async fn queue_groups_into_one_delve() {
     let zigzag = libretrv_content::varint::zigzag;
     let expected = [
         Value::Varint(zigzag(class)),
-        Value::Signed(-2),
+        Value::Uint(3),
         Value::Varint(0),
         Value::Varint(0),
     ];

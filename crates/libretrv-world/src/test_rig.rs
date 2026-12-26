@@ -167,8 +167,8 @@ pub(crate) fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)
 }
 
 /// A finder within a sphere of `radius`, filtered by `filter` (a set's classes, or one plain
-/// class), sorted by `sort`, keeping `count`.
-pub(crate) fn finder_of(count: i64, radius: f32, filter: &[&str], sort: &str) -> Finder {
+/// class), sorted by `sort`, keeping `count`, all of them for 0.
+pub(crate) fn finder_of(count: u32, radius: f32, filter: &[&str], sort: &str) -> Finder {
     let members: Vec<Filter> = filter.iter().map(|class| Filter::class(class)).collect();
     Finder {
         count,

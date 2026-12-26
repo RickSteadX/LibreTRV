@@ -76,7 +76,7 @@ daily:     # the Daily Bonus's bonus fish: on these weekdays (Monday 0), and eve
   splitter: abilities/daily/daily_fish_spawners_splitter
   days: [1]
   src: "the splitter and its 16 procs (20 %, a Patron's 40 %, 0x1DE patron); the wiki: Daily Bonus: Gathering Day (Tuesday) 20 % bonus fish, Patrons 40 %; chosen here: a Bonus Week's every day"
-nets: {fish: 5, src: "the wiki: Master Angler's Fishing Net: 5 fish at once while a lure is active; the shipped nets' 0x7F6 f1 is -3, read as none; chosen here: each fish one catch of the lure, the room asked one slot a fish"}
+nets: {fish: 5, src: "the wiki: Master Angler's Fishing Net: 5 fish at once while a lure is active; the shipped nets' 0x7F6 f1 is 5 too; chosen here: each fish one catch of the lure, the room asked one slot a fish"}
 nibble: {every_s: 60.6, step: [0.01, 0.03], src: "seen in aw, na: each world's FishingService f0 rose by 0.010 to 0.030 every 60.6 s, from 0.0 at an adventure world's start, and stayed at 1.0 (na); inferred the step drawn evenly"}
 bite:     # the bite range's factor by weekday (Monday 0) and a Patron's p: (v - 1) x p + 1 for v of 1 or more, v / p below (FUN_140663b80)
   days: {1: 0.5}

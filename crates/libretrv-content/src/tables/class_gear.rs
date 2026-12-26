@@ -262,8 +262,7 @@ fn filled(value: &Value<'_>) -> bool {
         Value::Map { entries, .. } => !entries.is_empty(),
         Value::Bytes(bytes) => !bytes.is_empty(),
         Value::Object(object) => !object.fields.is_empty(),
-        Value::Varint(n) | Value::Fixed64(n) => *n != 0,
-        Value::Signed(n) => *n != 0,
+        Value::Varint(n) | Value::Uint(n) | Value::Fixed64(n) => *n != 0,
         Value::Fixed32(n) => *n != 0,
         _ => true,
     }

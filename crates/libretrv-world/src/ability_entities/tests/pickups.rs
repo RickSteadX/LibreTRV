@@ -240,9 +240,9 @@ fn personal_drop_is_casters_alone() {
     assert!(holds(&rig, live, MARK_K2));
 }
 
-/// A random finder of a negative count keeps one, names ignore case, and a fire drops off a kill.
+/// A random finder of count 1 keeps one, names ignore case, and a fire drops off a kill.
 #[test]
-fn negative_count_random_finder_keeps_one() {
+fn random_finder_of_one_keeps_one() {
     use libretrv_content::tables::{FuelDef, FuelDefs, FuelMode};
     let path = |name: &str| prefab_key(&format!("abilities/test/sh2_{name}"));
     let applies = |name: &str| Applies {
@@ -274,7 +274,7 @@ fn negative_count_random_finder_keeps_one() {
         pulse(
             "a",
             5.0,
-            Box::new(finder_of(-1, 20.0, &[HURTABLE, HOSTILE], RANDOM)),
+            Box::new(finder_of(1, 20.0, &[HURTABLE, HOSTILE], RANDOM)),
         ),
         pulse(
             "upper",

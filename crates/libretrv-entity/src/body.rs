@@ -1,7 +1,7 @@
 //! Component bodies built field by field and checked against the [`Schema`].
 
 use libretrv_content::binfab::{self, DeltaEntry, Element, Field, Object, Pointer, Value};
-use libretrv_content::varint::{unzigzag, write_uleb, zigzag};
+use libretrv_content::varint::{write_uleb, zigzag};
 
 use crate::schema::{
     ElementDef, Expect, FieldDef, FieldType, POLYMORPHIC, Schema, container_element,
@@ -717,10 +717,7 @@ pub(crate) fn tree<'a>(
 ) -> Value<'a> {
     let element = Expect::element(expect.element);
     match value {
-        // The tree writes a `Signed` as the zigzag of its value: the plain varint of the uint.
-        Val::Int(v) if expect.kind == Some(FieldType::Uint) => {
-            Value::Signed(unzigzag(u64::from(*v as u32)))
-        }
+        Val::Int(v) if expect.kind == Some(FieldType::Uint) => Value::Uint(u64::from(*v as u32)),
         Val::Int(v) => Value::Varint(zigzag(*v)),
         Val::Bool(b) => Value::Varint(if *b { zigzag(1) } else { 0 }),
         Val::F32(v) => Value::Fixed32(v.to_bits()),

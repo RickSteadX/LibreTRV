@@ -677,11 +677,10 @@ impl HealingParameters {
     }
 }
 
-/// An integer field as the binfab writes it: a zigzag varint, a signed varint or eight bytes.
+/// An integer field as the binfab writes it: a zigzag varint, a uint or eight bytes.
 fn integer(value: &Value<'_>) -> Option<i64> {
     match value {
-        Value::Varint(_) => value.as_zigzag(),
-        Value::Signed(n) => Some(*n),
+        Value::Varint(_) | Value::Uint(_) => value.as_zigzag(),
         Value::Fixed64(bits) => Some(i64::from_le_bytes(bits.to_le_bytes())),
         _ => None,
     }

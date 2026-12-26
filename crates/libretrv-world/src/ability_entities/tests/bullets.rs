@@ -198,9 +198,9 @@ fn pvp_entity_spares_caster() {
     fn finder_takes(rig: &mut Rig, alice: EntityId, bob: EntityId) {
         let birth = rig.spawn(EntitySpawn::new(IMPACT, [1.5, GROUND, 0.5], alice), 0);
         let entity = born(&birth)[0].entity;
-        let hostile = finder_of(-1, 6.0, &[HOSTILE, HURTABLE], NONE);
+        let hostile = finder_of(0, 6.0, &[HOSTILE, HURTABLE], NONE);
         assert_eq!(rig.find(entity, &hostile, 0), [bob]);
-        let friendly = finder_of(-1, 6.0, &[FRIENDLY], NONE);
+        let friendly = finder_of(0, 6.0, &[FRIENDLY], NONE);
         assert!(rig.find(entity, &friendly, 0).is_empty());
     }
     // A shield on Bob takes a bullet and only its shooter is told, of nothing dealt.

@@ -111,14 +111,9 @@ pub(crate) fn find_leaving(
             "a finder's sort the engine does not run; kept in order"
         ),
     }
-    // An owner-tested one takes all it finds, a random one of a negative count as many as it says.
-    let count = match finder.count {
-        count if count < 0 && sort == Some(RANDOM) => count.saturating_neg(),
-        count => count,
-    };
-    match usize::try_from(count) {
-        Ok(count) if count > 0 && !finder.owned() => found.truncate(count),
-        _ => {}
+    // An owner-tested one takes all it finds.
+    if finder.count > 0 && !finder.owned() {
+        found.truncate(finder.count as usize);
     }
     found
 }

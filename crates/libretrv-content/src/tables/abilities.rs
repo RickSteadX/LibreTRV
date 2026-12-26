@@ -4236,7 +4236,7 @@ mod tests {
     #[test]
     fn self_cast_reads_finder_mods() {
         let finder = object(vec![
-            field(0, Value::Signed(4)),
+            field(0, Value::Uint(4)),
             field(
                 1,
                 object(vec![

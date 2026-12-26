@@ -5257,9 +5257,8 @@ impl Spawner {
 /// source in its shape about the caster, filtered, sorted and cut to its count.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finder {
-    /// f0 (default 1): how many it keeps; negative for all, but under a `Random`
-    /// sort as many.
-    pub count: i64,
+    /// f0 (default 1): how many it keeps, the first in its sort's order.
+    pub count: u32,
     /// f1's class: where candidates come from (`Chunk`, `Physics`).
     pub source: String,
     /// Field 0 of the f1 object: the shape around the caster.
@@ -5302,7 +5301,7 @@ impl Finder {
         let source = finder.get(1).and_then(Value::as_object);
         let base = source.and_then(|source| source.get(1)?.as_object());
         Self {
-            count: whole(finder, 0).unwrap_or(1),
+            count: whole(finder, 0).map_or(1, |count| u32::try_from(count).unwrap_or(u32::MAX)),
             source: source.map(|source| text(source, 0)).unwrap_or_default(),
             shape: base
                 .and_then(|base| base.get(0)?.as_object())
@@ -5565,15 +5564,15 @@ pub(super) fn double(object: &Object<'_>, number: u64) -> Option<f64> {
     object.get(number).and_then(Value::as_f64)
 }
 
-/// Reads an integer field in any of the forms the install uses: a zigzag varint, a signed
-/// varint (the install writes the `EntityFinder` count that way), four bytes or eight bytes.
+/// Reads an integer field in any of the forms the install uses: a zigzag varint, a uint
+/// (the install writes the `EntityFinder` count that way), four bytes or eight bytes.
 pub(super) fn whole(object: &Object<'_>, number: u64) -> Option<i64> {
     object.get(number).and_then(whole_value)
 }
 
 fn whole_value(value: &Value<'_>) -> Option<i64> {
     match value {
-        Value::Varint(_) | Value::Signed(_) => value.as_zigzag(),
+        Value::Varint(_) | Value::Uint(_) => value.as_zigzag(),
         Value::Fixed32(bits) => Some(i64::from(i32::from_le_bytes(bits.to_le_bytes()))),
         Value::Fixed64(bits) => Some(i64::from_le_bytes(bits.to_le_bytes())),
         _ => None,
@@ -6457,9 +6456,9 @@ pub(super) mod tests {
     }
 
     /// An `EntityFinder`'s count and its `Chunk` source of a sphere of `radius`.
-    fn finder_source(count: i64, radius: f32) -> Vec<Field<'static>> {
+    fn finder_source(count: u64, radius: f32) -> Vec<Field<'static>> {
         vec![
-            field(0, Value::Signed(count)),
+            field(0, Value::Uint(count)),
             field(
                 1,
                 object(vec![
@@ -6539,8 +6538,8 @@ pub(super) mod tests {
             }
             .shapeless()
         );
-        // Inside the finder, as a reader of the whole class would put them; a negative count.
-        let mut whole = finder_source(-2, 7.0);
+        // Inside the finder, as a reader of the whole class would put them.
+        let mut whole = finder_source(7, 7.0);
         whole.push(field(2, class_object("Friendly", vec![])));
         whole.push(field(3, class_object("None", vec![])));
         let nested = read(vec![(
@@ -6550,7 +6549,7 @@ pub(super) mod tests {
         let finder = nested.finder.unwrap();
         assert_eq!(
             (finder.count, finder.filter.name(), finder.sort.as_str()),
-            (-2, "Friendly", "None")
+            (7, "Friendly", "None")
         );
         assert_eq!(finder.filters().collect::<Vec<_>>(), ["Friendly"]);
         // Left out: one candidate, no shape, no classes.
