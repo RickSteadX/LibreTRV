@@ -1624,7 +1624,7 @@ fn community_chest_shared_and_kept() {
     let withdraw = |count| ChestMove::Withdraw {
         at: 0,
         count,
-        to: ContainerKind::Adventure,
+        to: Some(ContainerKind::Adventure),
         target: None,
     };
     t.registry

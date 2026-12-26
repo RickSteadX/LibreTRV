@@ -206,6 +206,10 @@ fn on_file(path: &Path) -> Harness {
     };
     let mut items = [STONE, SCROLL, POTION, FLUX].map(item).to_vec();
     items.push(chest_box);
+    items.push(ItemDef {
+        category: "Crafting".into(),
+        ..item(COIN)
+    });
     let items = ItemCatalog::from_items(items);
     let tables = LootboxData::parse(CHEST_TABLES).unwrap();
     let book = LootboxBook::load(&items, &GemTiers::default(), &tables);
@@ -313,7 +317,7 @@ fn trade_before_flush_no_dupe() {
         let withdraw = ChestMove::Withdraw {
             at: 0,
             count: 3,
-            to: BAG,
+            to: Some(BAG),
             target: None,
         };
         t.registry
@@ -746,6 +750,48 @@ fn a_trade_survives_a_crash_whole() {
     assert_eq!(stored_by(&mut store, &[alice]), tally([(FLUX, 500)]));
     assert_eq!(stored_by(&mut store, &[bob]), tally([(STONE, 1)]));
     assert_eq!(store.trades().recent(None, 10).unwrap().len(), 1);
+}
+
+/// More of a currency than a slot of the Escrow holds goes into several, or none of it.
+#[test]
+fn big_offers_fill_several_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let AtPost {
+        mut t,
+        accounts: [alice, _],
+        entities,
+        post,
+        ..
+    } = at_post(&dir.path().join("trvd.db"));
+    let (now, purse) = (Instant::now(), ContainerKind::Currency);
+    t.registry
+        .grant_items(&mut t.store, alice, &[ItemStack::new(COIN, 30_000)], &[])
+        .unwrap();
+    for session in [1, 2] {
+        t.registry
+            .use_post(SessionId(session), post, 20, now)
+            .unwrap();
+    }
+    t.registry
+        .initiate_trade(SessionId(1), post, entities[1], now)
+        .unwrap();
+    let too_many = t.registry.escrow_give(SessionId(1), purse, 0, 30_001, now);
+    assert_eq!(
+        too_many,
+        Err(TradeRefusal::Refused(
+            libretrv_world::InventoryRefusal::BadCount
+        ))
+    );
+    t.registry
+        .escrow_give(SessionId(1), purse, 0, 25_000, now)
+        .unwrap();
+    let held = t.registry.inventory(SessionId(1)).unwrap();
+    let counts = |kind| {
+        let slots = held.container(kind).unwrap().slots();
+        slots.flatten().map(|slot| slot.count).collect::<Vec<u32>>()
+    };
+    assert_eq!(counts(ContainerKind::Escrow), [9_999, 9_999, 5_002]);
+    assert_eq!(counts(purse), [5_000]);
 }
 
 /// An offer goes back to the bag at a cancel, the partner listed again; an offer a full bag keeps

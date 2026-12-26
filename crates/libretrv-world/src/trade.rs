@@ -569,7 +569,8 @@ impl Registry {
 
     /// `session`'s player, in a trade, offers `count` of the item in slot `at` of `from` at `now`:
     /// into its Escrow ([`Inventory::into_escrow`]), noted as any move of its own; the trade's
-    /// states and stamp change as the module docs say.
+    /// states and stamp change as the module docs say. More than a slot of the Escrow holds takes
+    /// several, all of it or nothing.
     pub fn escrow_give(
         &mut self,
         session: SessionId,
@@ -579,9 +580,6 @@ impl Registry {
         now: Instant,
     ) -> Result<Vec<Outgoing>, TradeRefusal> {
         let (world, post, key, _) = self.trading(session)?;
-        if count > ContainerKind::Escrow.stack_limit() {
-            return Err(TradeRefusal::Refused(InventoryRefusal::BadCount));
-        }
         let content = Arc::clone(self.content());
         let ids = self.entity_ids().clone();
         let wall = self.wall_ms(now);
@@ -595,12 +593,21 @@ impl Registry {
             return Err(TradeRefusal::NotTradable);
         }
         let player = self.player_mut(session).ok_or(TradeRefusal::NotInTrade)?;
-        let update = (player.inventory)
-            .into_escrow(from, at, count, &content.items, &ids)
-            .map_err(|refusal| match refusal {
+        let mut offered = player.inventory.clone();
+        let (mut update, mut left) = (InventoryUpdate::default(), count);
+        loop {
+            let part = left.min(ContainerKind::Escrow.stack_limit());
+            let moved = offered.into_escrow(from, at, part, &content.items, &ids);
+            update.merge(moved.map_err(|refusal| match refusal {
                 InventoryRefusal::NoRoom => TradeRefusal::EscrowFull,
                 refusal => TradeRefusal::Refused(refusal),
-            })?;
+            })?);
+            left -= part;
+            if left == 0 {
+                break;
+            }
+        }
+        player.inventory = offered;
         Ok(self.offer_changed(world, post, key, session, update, now))
     }
 

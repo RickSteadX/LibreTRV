@@ -133,14 +133,15 @@ pub enum ChestMove {
         target: Option<usize>,
     },
     /// `TakeFrom` the chest: `count` of the item in the chest's slot `at`, to the player's `to`,
-    /// its slot `target` or wherever it goes.
+    /// its slot `target` or wherever it goes. A right click names no container of the player's:
+    /// the item goes to its category's.
     Withdraw {
         /// The chest's slot.
         at: usize,
         /// How many.
         count: u32,
-        /// The player's container.
-        to: ContainerKind,
+        /// The player's container, `None` for its category's.
+        to: Option<ContainerKind>,
         /// Its slot, `None` for wherever it goes.
         target: Option<usize>,
     },
@@ -478,15 +479,23 @@ impl Registry {
                     count,
                     to,
                     target,
-                } => player.inventory.take_from_container(
-                    container,
-                    at,
-                    count,
-                    to,
-                    target,
-                    &content.items,
-                    &ids,
-                )?,
+                } => {
+                    let by_category = || {
+                        let held = container.get(at)?;
+                        let def = content.items.get(&held.item.prefab)?;
+                        Some(ContainerKind::for_category(&def.category))
+                    };
+                    let to = to.or_else(by_category).ok_or(InventoryRefusal::NoItem)?;
+                    player.inventory.take_from_container(
+                        container,
+                        at,
+                        count,
+                        to,
+                        target,
+                        &content.items,
+                        &ids,
+                    )?
+                }
             };
             chests
                 .unsaved

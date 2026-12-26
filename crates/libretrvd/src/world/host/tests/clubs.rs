@@ -617,7 +617,7 @@ fn club_chest_shared_by_rank() {
     let withdraw = ChestMove::Withdraw {
         at: 0,
         count: 1,
-        to: ContainerKind::Adventure,
+        to: Some(ContainerKind::Adventure),
         target: None,
     };
     let refused = f.host.chest_move(
@@ -635,7 +635,7 @@ fn club_chest_shared_by_rank() {
     let take = ChestMove::Withdraw {
         at: 0,
         count: 1,
-        to: ContainerKind::Adventure,
+        to: Some(ContainerKind::Adventure),
         target: None,
     };
     (f.host)
@@ -895,7 +895,7 @@ fn chest_trade_never_duplicates() {
     let withdraw = ChestMove::Withdraw {
         at: 0,
         count: 3,
-        to: BAG,
+        to: Some(BAG),
         target: None,
     };
     (f.host)

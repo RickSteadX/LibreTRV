@@ -288,15 +288,21 @@ pub(crate) fn read(
                 },
             });
         }
-        // Out of one.
+        // Out of one: a right click with field 4 the player's inventory (8), whatever the bag
+        // (`FUN_14026c0c0`, `FUN_140345450`).
         TAKE_FROM if chest_index(int(3)?) && entity(0).is_err() => {
+            let to = match named_4 {
+                Some(PLAYER_INVENTORY) => None,
+                _ => Some(field_4()?),
+            };
             return Ok(Asked::Chest {
                 chest: EntityId(u64::try_from(int(0)?).map_err(|_| Unread::Layout)?),
                 request: ChestMove::Withdraw {
                     at: slot(1)?,
                     count: count(2)?,
-                    to: field_4()?,
-                    target: target(5)?,
+                    to,
+                    // Its category's bag has no slot named.
+                    target: target(5)?.filter(|_| to.is_some()),
                 },
             });
         }
@@ -547,10 +553,23 @@ mod tests {
                 request: ChestMove::Withdraw {
                     at: 2,
                     count: 1,
-                    to: ContainerKind::Adventure,
+                    to: Some(ContainerKind::Adventure),
                     target: Some(9),
                 },
             })
+        );
+        // A right click names the player's inventory: wherever the item belongs.
+        let Ok(Asked::Chest { request, .. }) = read(TAKE_FROM, Some(8), &take, OWN) else {
+            panic!("a right click's take is read");
+        };
+        assert_eq!(
+            request,
+            ChestMove::Withdraw {
+                at: 2,
+                count: 1,
+                to: None,
+                target: None,
+            }
         );
         // Another entity's other container is still not read.
         let mut other = vec![Param::Int64(700)];

@@ -80,7 +80,8 @@ fn chest_shows_shared_contents() {
             ChestMove::Withdraw {
                 at: 0,
                 count: 1,
-                to: ContainerKind::Adventure,
+                // A right click: to its category's bag.
+                to: None,
                 target: None,
             },
             now,
@@ -105,7 +106,7 @@ fn chest_shows_shared_contents() {
                 ChestMove::Withdraw {
                     at: 5,
                     count: 1,
-                    to: ContainerKind::Adventure,
+                    to: Some(ContainerKind::Adventure),
                     target: None,
                 },
                 now,
@@ -254,7 +255,7 @@ fn chest_uses_chest_service() {
             ChestMove::Withdraw {
                 at: 0,
                 count: 1,
-                to: ContainerKind::Adventure,
+                to: Some(ContainerKind::Adventure),
                 target: None,
             },
             now,
