@@ -6,6 +6,7 @@ use libretrv_content::varint::{write_uleb, zigzag};
 use crate::schema::{
     ElementDef, Expect, FieldDef, FieldType, POLYMORPHIC, Schema, container_element,
 };
+use crate::view::nth_field;
 
 /// A field value, owned.
 #[derive(Debug, Clone, PartialEq)]
@@ -576,15 +577,21 @@ fn check_obj(
     let Some(def) = class.and_then(|name| Schema::get().class(name)) else {
         return Ok(());
     };
+    // One of a class the schema lacks, read flat: its own fields follow its base's (`view`).
+    let flat = class == Some(POLYMORPHIC) && polymorphic_class(obj, category).is_none();
     for (section, fields) in obj.sections.iter().enumerate() {
-        for (num, value) in fields {
-            let field = def
-                .field(section, *num)
-                .ok_or_else(|| BuildError::NoSuchField {
+        for (at_field, (num, value)) in fields.iter().enumerate() {
+            let rank = rank_of(fields, at_field);
+            let Some(field) = nth_field(&def.sections, section, *num, rank) else {
+                if flat && (section > 0 || at_field > 1) {
+                    continue;
+                }
+                return Err(BuildError::NoSuchField {
                     at: at.to_owned(),
                     section,
                     num: *num,
-                })?;
+                });
+            };
             match class {
                 Some(class) if READ_UNSENT.contains(&(class, *num)) => {
                     check_value(field, value, at)?;
@@ -600,6 +607,13 @@ fn check_obj(
         check_obj(Some(named), None, held, &format!("{at} f1 ({named})"))?;
     }
     Ok(())
+}
+
+/// Which of the fields of its number the field at `at` of `fields` is, 0 for the first. A section
+/// repeats a number where a class's fields follow its base's.
+fn rank_of(fields: &[(u64, Val)], at: usize) -> usize {
+    let num = fields[at].0;
+    fields[..at].iter().filter(|(n, _)| *n == num).count()
 }
 
 /// The class a polymorphicobject's f0 names in `category`, by its name in the schema, when the
@@ -678,24 +692,29 @@ impl<'v> Payloads<'v> {
 }
 
 /// Builds the binfab tree of an object section: its set fields in ascending number, each in the
-/// form its definition in `defs` (the class's section) gives. In a polymorphicobject's section,
-/// `held` is the class of the object in f1 ([`POLYMORPHIC`]).
+/// form its definition in `defs` (the class's section) gives. A section that repeats a number was
+/// read so and keeps its order. In a polymorphicobject's section, `held` is the class of the
+/// object in f1 ([`POLYMORPHIC`]).
 fn object<'a>(
     fields: &'a [(u64, Val)],
     defs: Option<&[FieldDef]>,
     held: Option<&str>,
     payloads: &'a Payloads<'_>,
 ) -> Object<'a> {
-    let mut fields: Vec<&(u64, Val)> = fields.iter().collect();
-    fields.sort_by_key(|(num, _)| *num);
+    let ranked = fields.iter().enumerate();
+    let mut ranked: Vec<(usize, &(u64, Val))> =
+        (ranked.map(|(at, field)| (rank_of(fields, at), field))).collect();
+    if ranked.iter().all(|(rank, _)| *rank == 0) {
+        ranked.sort_by_key(|(_, (num, _))| *num);
+    }
     Object {
-        fields: fields
+        fields: ranked
             .into_iter()
-            .map(|(num, value)| {
+            .map(|(rank, (num, value))| {
                 let expect = match (num, held) {
                     (1, Some(class)) => Expect::object(class),
                     _ => defs
-                        .and_then(|d| d.iter().find(|f| f.num == *num))
+                        .and_then(|d| d.iter().filter(|f| f.num == *num).nth(rank))
                         .map_or_else(Expect::default, Expect::field),
                 };
                 Field {

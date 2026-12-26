@@ -936,7 +936,7 @@ fn polymorphic<'v, 'a>(sections: &'v [Object<'a>], category: Option<&str>) -> Op
 }
 
 /// The `rank`-th field numbered `num` of section `section` (0 the first).
-fn nth_field(
+pub(crate) fn nth_field(
     sections: &[Vec<FieldDef>],
     section: usize,
     num: u64,
@@ -1591,6 +1591,58 @@ mod tests {
             let mut flags = Flags::default();
             assert_eq!(read(&value, Expect::default(), &mut flags), Some(built));
         }
+    }
+
+    /// An offer's requirement of a class the schema lacks, a set of two, reads flat (its base's
+    /// fields, then its own under the same numbers) and is written back byte for byte.
+    #[test]
+    fn unknown_polymorphic_class_writes_back() {
+        fn field(number: u64, value: Value<'_>) -> Field<'_> {
+            Field { number, value }
+        }
+        fn object(fields: Vec<Field<'_>>) -> Object<'_> {
+            Object { fields }
+        }
+        fn list(items: Vec<Value<'_>>) -> Value<'_> {
+            Value::Vector {
+                items,
+                element: Element::Composite(2),
+                header_extra: 0,
+            }
+        }
+        // `{0: name, 1: {base}, 0..: own}` and the second section's END.
+        fn requirement<'a>(name: &'a str, own: Vec<Field<'a>>) -> Value<'a> {
+            let base = object(vec![field(0, Value::Bytes(b"$zq_refused"))]);
+            let mut fields = vec![
+                field(0, Value::Bytes(name.as_bytes())),
+                field(1, Value::Object(base)),
+            ];
+            fields.extend(own);
+            Value::Sections(vec![object(fields), object(Vec::new())])
+        }
+        let tag = |tag: &'static [u8]| requirement("ZqTag", vec![field(0, Value::Bytes(tag))]);
+        let both = requirement(
+            "ZqSetAll",
+            vec![
+                field(0, list(vec![tag(b"zq_one"), tag(b"zq_two")])),
+                field(1, Value::Bytes(b"zq")),
+            ],
+        );
+        let offer = Value::Object(object(vec![
+            field(0, Value::Bytes(b"item/zq")),
+            field(17, both),
+        ]));
+        let catalog = Value::Object(object(vec![field(0, list(vec![offer]))]));
+        let store = [
+            object(Vec::new()),
+            object(vec![field(0, list(vec![catalog]))]),
+        ];
+        let bytes = binfab::encode_sections(&store);
+        let view = ComponentView::parse(0x218, &bytes).unwrap();
+        let catalogs = view.get(1, 0).unwrap();
+        let mut again = Body::new(0x218).unwrap();
+        again.set_in(1, 0, catalogs).unwrap();
+        assert_eq!(again.encode(), bytes);
     }
 
     #[test]
