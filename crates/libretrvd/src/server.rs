@@ -197,6 +197,9 @@ pub struct Timeouts {
     pub world_time_sync: Duration,
     /// How long a world assignment waits for the world connection.
     pub world_login: Duration,
+    /// How long after a world change's transfer the client is told of its new world at the
+    /// earliest ([`crate::protocol::WORLD_CHANGE`]).
+    pub world_change: Duration,
     /// How long shutdown waits for connections to close.
     pub shutdown_grace: Duration,
     /// The login step's answer, by its type, that is never sent (`timeouts.hold_answer`, for a
@@ -215,6 +218,7 @@ impl Default for Timeouts {
             mapdata_ping: crate::protocol::MAPDATA_PING_PERIOD,
             world_time_sync: crate::protocol::WORLD_TIME_SYNC_PERIOD,
             world_login: Duration::from_secs(60),
+            world_change: crate::protocol::WORLD_CHANGE,
             shutdown_grace: Duration::from_secs(10),
             hold_answer: None,
         }

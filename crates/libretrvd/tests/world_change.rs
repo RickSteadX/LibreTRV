@@ -23,7 +23,7 @@ use support::e2e::{Dir, Leg, Tap, client_config, drain_until, login, login_with,
 use support::*;
 
 /// How long a world change may take here: the first visit makes the tier's world in a debug
-/// build, and the AS sends the new world 1.33 s after the transfer.
+/// build, and the AS sends the new world 0.5 to 1.33 s after the transfer.
 const CHANGE: Duration = Duration::from_secs(30);
 
 /// Waits for the world change's two events and returns the new world's kind, then logs in to it.
@@ -436,8 +436,9 @@ async fn old_world_waits_for_new() {
             _ => {}
         }
     }
+    // Its map data closes 0.29 s after it has the transfer, and the news 0.1 s after that at least.
     assert!(
-        transfer_at.elapsed() >= Duration::from_millis(1200),
+        transfer_at.elapsed() >= Duration::from_millis(350),
         "the new world came {:?} after the transfer",
         transfer_at.elapsed()
     );

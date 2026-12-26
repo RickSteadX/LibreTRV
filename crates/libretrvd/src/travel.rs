@@ -16,6 +16,7 @@ use libretrv_world::pads::Pads;
 use libretrv_world::worlds::{TierRefusal, WorldKey, ZoneLevel};
 use libretrv_world::{Overflow, WorldError};
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::protocol::{self, WORLD_INFO_AFTER_TRANSFER};
@@ -1652,7 +1653,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         world: target.world.id,
         world_name: target.world.name.clone(),
     };
-    let left = shared
+    let (left, gone) = shared
         .registry
         .change_world(session, assignment, transfer)
         .map_err(|refusal| {
@@ -1683,13 +1684,15 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         frames.push(vec![info]);
     }
     let session = Arc::clone(session);
+    let (earliest, began) = (shared.timeouts.world_change, Instant::now());
     tokio::spawn(async move {
         tokio::select! {
-            () = tokio::time::sleep(WORLD_INFO_AFTER_TRANSFER) => {}
+            () = left_old_world(earliest, &gone) => {}
             () = session.cancel.cancelled() => return,
         }
         if session.post_travel(frames) {
-            info!(session = session.id, world = %info.world_id, port = info.port, "world change: the new world assigned");
+            let after_ms = began.elapsed().as_millis();
+            info!(session = session.id, world = %info.world_id, port = info.port, after_ms, "world change: the new world assigned");
         } else {
             warn!(
                 session = session.id,
@@ -1698,6 +1701,23 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         }
     });
     Ok(())
+}
+
+/// How long after the old map data closes a client in a world change is told of its new world at the
+/// earliest: the two go out on connections of their own.
+const AFTER_CLOSE: Duration = Duration::from_millis(100);
+
+/// Waits until a client in a world change may be told of its new world: `earliest` after the
+/// change began and [`AFTER_CLOSE`] after `gone` says that it has the transfer and its old map data
+/// closes, so that on a slow link the news overtakes neither. [`WORLD_INFO_AFTER_TRANSFER`] at the
+/// latest, whatever became of the old world's connection.
+async fn left_old_world(earliest: Duration, gone: &CancellationToken) {
+    let closed = async {
+        gone.cancelled().await;
+        tokio::time::sleep(AFTER_CLOSE).await;
+    };
+    let left = async { tokio::join!(tokio::time::sleep(earliest), closed) };
+    let _ = tokio::time::timeout(WORLD_INFO_AFTER_TRANSFER, left).await;
 }
 
 /// Reads the inner fields of an `AUTH_SESSION_DATA` whose inner message is a world-change
@@ -2135,6 +2155,36 @@ mod tests {
         end_expired_worlds(&shared, expired).await;
         assert!(served(&shared, world).is_none());
         server.shutdown().await;
+    }
+
+    /// The news of the new world waits for the setting and for the client to have left the old one,
+    /// and no longer than the official server waited.
+    #[tokio::test(start_paused = true)]
+    async fn new_world_waits_for_old() {
+        let ms = Duration::from_millis;
+        for (earliest, closed, told) in [
+            (500, Some(300), 500),
+            (500, Some(900), 1000),
+            (0, Some(300), 400),
+            (1330, Some(300), 1330),
+            (500, None, 1330),
+        ] {
+            let gone = CancellationToken::new();
+            if let Some(closed) = closed {
+                let gone = gone.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(ms(closed)).await;
+                    gone.cancel();
+                });
+            }
+            let began = tokio::time::Instant::now();
+            left_old_world(ms(earliest), &gone).await;
+            let took = began.elapsed();
+            assert!(
+                (ms(told)..ms(told + 5)).contains(&took),
+                "{earliest} ms, closed {closed:?}: {took:?}"
+            );
+        }
     }
 
     /// The Shadow Tower's lobby, nobody in it or on the way for `world.idle_stop`, stops, its port

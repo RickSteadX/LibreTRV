@@ -100,6 +100,7 @@ pub fn timeouts() -> Timeouts {
         mapdata_ping: Duration::from_secs(60),
         world_time_sync: Duration::from_secs(600),
         world_login: Duration::from_secs(10),
+        world_change: libretrvd::Timeouts::default().world_change,
         shutdown_grace: Duration::from_secs(5),
         hold_answer: None,
     }

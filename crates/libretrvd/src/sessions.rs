@@ -981,14 +981,16 @@ impl Registry {
     }
 
     /// Starts `session`'s change to the world `to`: its next world login is for `to`, and its open
-    /// world connection is handed `transfer` to send ([`Departure`]).
+    /// world connection is handed `transfer` to send ([`Departure`]). Returns the world it leaves,
+    /// and what is cancelled once the client has the transfer and that world's map data is closed
+    /// ([`WorldGrant::game`]).
     pub(crate) fn change_world(
         &self,
         session: &Arc<Session>,
         to: Assignment,
         transfer: RawMessage,
-    ) -> Result<Assignment, ChangeRefusal> {
-        let from = {
+    ) -> Result<(Assignment, CancellationToken), ChangeRefusal> {
+        let (from, left) = {
             // Under the state's lock, so that of two changes at once one alone starts.
             let state = lock(&session.state);
             if state.phase != Phase::InWorld {
@@ -1007,7 +1009,7 @@ impl Registry {
             let from = std::mem::replace(&mut *lock(&session.assignment), to);
             session.set_loaded(false);
             world.departure.leave(transfer);
-            from
+            (from, world.game.clone())
         };
         info!(
             session = session.id,
@@ -1017,7 +1019,7 @@ impl Registry {
             "world change: the transfer goes out on the old world"
         );
         self.publish_status();
-        Ok(from)
+        Ok((from, left))
     }
 
     /// Ends `session` if it is still current: removes it, wipes its tokens and closes its

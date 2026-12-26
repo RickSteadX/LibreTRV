@@ -27,9 +27,14 @@ use super::world_kind_number;
 /// the transfer's fields for its loading screen when field 0 is 3 or 6 (`FUN_140440ed0`).
 pub const TRANSFER_KIND: u32 = 3;
 
-/// How long after `WORLD_TRANSFER` the AS sends the channels and the new `NM_WORLD_INFO`: 1.33 s
-/// in S1, once the server had closed the old world's connections at 0.29 and 0.35 s.
+/// How long after `WORLD_TRANSFER` the AS sends the channels and the new `NM_WORLD_INFO` at the
+/// latest: 1.33 s in S1, once the server had closed the old world's connections at 0.29 and 0.35 s.
 pub const WORLD_INFO_AFTER_TRANSFER: Duration = Duration::from_millis(1_330);
+
+/// How long after it trvd sends them at the earliest, once the client left the old world
+/// (`timeouts.world_change_ms`): until then the client waits to be told where to go, with nothing
+/// else to do. The official server's 1.33 s is [`WORLD_INFO_AFTER_TRANSFER`].
+pub const WORLD_CHANGE: Duration = Duration::from_millis(500);
 
 /// `NM_WORLD_INFO` field 0 of a refusal: the world was not found, `$WorldNotFound` (the
 /// receive handler `FUN_1404406a0`).

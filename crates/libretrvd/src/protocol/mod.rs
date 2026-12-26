@@ -234,8 +234,8 @@ pub use titles::{
 pub use tomes::{TOMES_COMPONENT, Tomes, tome_filled, tome_nag, tomes_body, tomes_delta};
 pub use travel::{
     GEODE_PORTAL_KEY, TRANSFER_FROM_GEODE_HUB, TRANSFER_GEODE_HUB, TRANSFER_KIND,
-    WORLD_ACCESS_DENIED, WORLD_BLOCKED, WORLD_FULL, WORLD_INFO_AFTER_TRANSFER, WORLD_NOT_FOUND,
-    WORLD_REQUIREMENTS_NOT_MET, WORLD_THROTTLED, channel_left, geode_universe,
+    WORLD_ACCESS_DENIED, WORLD_BLOCKED, WORLD_CHANGE, WORLD_FULL, WORLD_INFO_AFTER_TRANSFER,
+    WORLD_NOT_FOUND, WORLD_REQUIREMENTS_NOT_MET, WORLD_THROTTLED, channel_left, geode_universe,
     world_change_notices, world_change_refused, world_transfer,
 };
 pub(crate) use visibility::visibility_update;

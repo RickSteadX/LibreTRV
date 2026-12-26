@@ -59,6 +59,7 @@ hex.workspace = true
 rsa.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 # The log-capture test dumps every table of the database file to look for secrets.
 rusqlite.workspace = true

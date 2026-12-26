@@ -429,6 +429,11 @@ timeouts:
   # Seconds a world assignment waits for the client's world connection; the session (and its AS
   # connection) ends when none arrives.
   world_login: 60
+  # Milliseconds after a world change begins before the client is told of its new world, 0 to 1330.
+  # The official server took 1330; the client only waits meanwhile, so 500 has it load sooner. It
+  # is never told before it left the old world, whose map data closes some 300 ms in, and after
+  # 1330 at the latest. If clients crash or quit at world changes, set 1330.
+  world_change_ms: 500
   # Milliseconds between the pings trvd sends on each map-data connection (100 to 60000). 527, the
   # official cadence, by default. The client only echoes them and watches nothing: 10000 to 30000
   # saves some 1.1 MB an hour a player on a metered link, and the map round trip trvctl shows is
