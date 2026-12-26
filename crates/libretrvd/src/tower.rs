@@ -676,6 +676,17 @@ mod tests {
         drop(creating);
         assert_eq!(opening.await.unwrap(), Ok(()));
         assert_eq!(station().await, Some(true));
+        // Its cell's record names its open portal, by which the client takes it as open.
+        let named = move |_: &mut Store, host: &mut WorldHost| {
+            let instance = host.registry().instance(world).unwrap();
+            let body = instance.body_at(cell).unwrap();
+            let record = libretrv_content::binfab::parse_sections(&body);
+            let linked = record.sections[0].get(1).cloned();
+            let object = instance.objects().find(|object| object.cell == cell);
+            let entity = object.and_then(|object| object.entity).unwrap();
+            linked == Some(libretrv_content::binfab::Value::Fixed64(entity.0))
+        };
+        assert!(lobby.host.call_world(named).await.unwrap());
         server.shutdown().await;
     }
 }

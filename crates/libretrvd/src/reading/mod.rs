@@ -225,6 +225,9 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
         requirement_level: world.int(25)?,
         club: world.int64(17)?,
         map: world.text(26).unwrap_or_default(),
+        tower: (world.has(20) && world.has(23))
+            .then(|| Some([world.int(20)?, world.int(23)?]))
+            .flatten(),
         fields: libretrv_world::worlds::adventure2::WorldFields::default(),
         scenario: Scenario {
             name: scenario.text(0).unwrap_or_default(),

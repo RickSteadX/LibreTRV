@@ -173,6 +173,10 @@ pub struct PinnacleZone {
     pub name: String,
     /// Its zone's lighting ([`Floor::lighting`]).
     pub lighting: String,
+    /// Its floor's row in the floor sets, from 0.
+    pub floor_set: usize,
+    /// The run's difficulty ([`crate::pads::Pads::difficulty`]).
+    pub difficulty: Option<Difficulty>,
 }
 
 /// The Titans' and their summons' numbers by prefab, which take the place of the tiers' for them

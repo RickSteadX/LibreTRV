@@ -2785,6 +2785,28 @@ impl Instance {
         (object, events)
     }
 
+    /// The record of the station at `pos` ([`crate::pads::Station`]) naming its object when `open`,
+    /// else as its kit holds it, for every player present that holds its column and in the columns
+    /// sent after.
+    pub(crate) fn show_station(&mut self, pos: BlockPos, open: bool) -> Vec<Outgoing> {
+        let Some(station) = self.pads().and_then(|pads| pads.station(pos)).cloned() else {
+            return Vec::new();
+        };
+        let id = self.object_cells.get(&pos).copied();
+        let record = match id.and_then(|id| self.objects.get_mut(&id)) {
+            Some(object) if open => {
+                let entity = *object.entity.get_or_insert_with(|| self.sim.ids.next());
+                station.open_record(entity)
+            }
+            _ => None,
+        };
+        let record = record.unwrap_or(station.record);
+        self.set_bodies.set(pos, record.into());
+        let shown = (self.sessions()).filter(|&session| self.has_column(session, pos));
+        let event = WorldEvent::PlantsChanged(vec![(pos, None)]);
+        Outgoing::each(shown, &event).collect()
+    }
+
     /// Sets `bits` in the cell the placed object on `pos` shows, for every player present that
     /// holds its column (the change's block is the world's, air, as [`Instance::add_object`]
     /// sends it): a Delve Gateway's used bit ([`crate::objects::ANCHOR_USED`]).

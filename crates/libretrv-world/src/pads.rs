@@ -3,6 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use libretrv_content::binfab;
 use libretrv_content::dungeon::{Kit, KitKind};
 use libretrv_content::kiwi::Cell;
 use libretrv_store::{Aabb, TowerArrival};
@@ -13,6 +14,7 @@ use crate::dungeon_runs::{Portal, PortalPlan, Prop, boss_of, stand, start_of};
 use crate::dungeons::{Bounds, DungeonCells, Layout, PieceSource, Placed, PlacedDungeon, Spot};
 use crate::dungeons::{inverse, turn};
 use crate::error::WorldError;
+use crate::events::EntityId;
 use crate::geom::BlockPos;
 use crate::objects::ObjectSpec;
 use crate::skulls::Skulls;
@@ -257,6 +259,24 @@ pub struct Station {
     pub open: String,
     /// The closed prefab, its record's second section's.
     pub closed: String,
+    /// The cell's record as its kit holds it, closed.
+    pub record: Vec<u8>,
+}
+
+impl Station {
+    /// The cell's record while its open object is the entity `entity`. The client takes a station
+    /// as open when its record names an entity of the open prefab (`FUN_140563850`); one it
+    /// takes as closed opens the tower's window at a press. `None` for a record not of its form.
+    #[must_use]
+    pub fn open_record(&self, entity: EntityId) -> Option<Vec<u8>> {
+        let mut record = binfab::parse_sections(&self.record);
+        let fields = &mut record.sections.first_mut()?.fields;
+        fields.retain(|field| field.number != 1);
+        let at = fields.partition_point(|field| field.number < 1);
+        let value = binfab::Value::Fixed64(entity.0);
+        fields.insert(at, binfab::Field { number: 1, value });
+        Some(binfab::encode_sections(&record.sections))
+    }
 }
 
 /// A run's rooms on their pads.
@@ -401,9 +421,13 @@ impl Pads {
                     continue;
                 };
                 let open = std::mem::replace(&mut object.path, closed.clone());
-                Arc::make_mut(cells).stand(at, cell, switch.record);
-                let cell = object.cell;
-                self.stations.push(Station { cell, open, closed });
+                Arc::make_mut(cells).stand(at, cell, switch.record.clone());
+                self.stations.push(Station {
+                    cell: object.cell,
+                    open,
+                    closed,
+                    record: switch.record,
+                });
             }
         }
         Ok(self)
@@ -658,12 +682,15 @@ impl Pads {
     pub fn pinnacle_zone(&self, tower: &TowerData) -> Option<crate::tower::PinnacleZone> {
         let last = self.rooms.len().checked_sub(1)?;
         let kit = &self.rooms[last].kit.name;
-        let mut floors = tower.floors.iter();
-        let floor = floors.find(|floor| floor.pinnacle.kit.eq_ignore_ascii_case(kit))?;
+        let mut floors = tower.floors.iter().enumerate();
+        let (floor_set, floor) =
+            floors.find(|(_, floor)| floor.pinnacle.kit.eq_ignore_ascii_case(kit))?;
         Some(crate::tower::PinnacleZone {
             pad: last,
             name: floor.zone.clone(),
             lighting: floor.lighting.clone(),
+            floor_set,
+            difficulty: self.difficulty,
         })
     }
 

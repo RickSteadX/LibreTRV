@@ -5014,7 +5014,18 @@ impl Registry {
                 return Vec::new();
             }
         }
-        self.swap_object(store, world, cell, open)
+        let mut events = self.swap_object(store, world, cell, open);
+        events.extend(self.show_station(world, cell, true));
+        events
+    }
+
+    /// The record of the station at `cell` of `world`, naming its object when `open`, for its
+    /// players now and those to come.
+    fn show_station(&mut self, world: WorldId, cell: BlockPos, open: bool) -> Vec<Outgoing> {
+        let instance = self.instances.get_mut(&world);
+        instance
+            .map(|instance| instance.show_station(cell, open))
+            .unwrap_or_default()
     }
 
     /// The run's world the open portal at `cell` of `session`'s world takes `account` into, and
@@ -5067,6 +5078,7 @@ impl Registry {
             };
             info!(world = %world, floor = portal.floor, "a Shadow Tower station closes, its run ended");
             events.extend(self.swap_object(store, world, cell, &portal.closed));
+            events.extend(self.show_station(world, cell, false));
         }
         events
     }

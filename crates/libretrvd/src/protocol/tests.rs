@@ -1870,6 +1870,7 @@ fn made_up_world() -> WorldDefinition {
         requirement_level: 2,
         club: 0,
         map: String::new(),
+        tower: None,
         fields: libretrv_world::worlds::adventure2::WorldFields::default(),
         scenario: Scenario {
             name: "ZqWorld".to_owned(),
@@ -3528,7 +3529,9 @@ fn dark_heart_quest_matches_official() {
 #[test]
 fn pinnacle_world_data_names_zone() {
     use libretrv_world::pads::PAD;
-    use libretrv_world::tower::{PINNACLE_LIGHTING, PINNACLE_ZONE, PinnacleZone, TowerData};
+    use libretrv_world::tower::{
+        Difficulty, PINNACLE_LIGHTING, PINNACLE_ZONE, PinnacleZone, TowerData,
+    };
     use libretrv_world::worlds::ZoneLevel;
     use libretrv_world::zones::ZoneLayout;
 
@@ -3537,6 +3540,8 @@ fn pinnacle_world_data_names_zone() {
         pad,
         name: name.to_owned(),
         lighting: PINNACLE_LIGHTING.to_owned(),
+        floor_set: 2,
+        difficulty: Some(Difficulty::Hard),
     };
     // Runs of one to five rooms before their Pinnacle.
     for last in 1..=5 {
@@ -3556,6 +3561,7 @@ fn pinnacle_world_data_names_zone() {
         let message = round_trip(&world_data(&run));
         let read = crate::reading::parse_world_data(&message).unwrap();
         assert_eq!(read, run);
+        assert_eq!(read.tower, Some([2, 1]), "its floor set and difficulty");
         let [wide, deep] = read.scenario.hex_size;
         assert!(wide <= deep && deep <= 2.0 * wide, "{wide} x {deep}");
         let layout = ZoneLayout::new(&read.layout(), read.seed);

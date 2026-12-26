@@ -222,6 +222,11 @@ pub struct WorldDefinition {
     pub club: i64,
     /// f26: a coin game's map, empty for none (and left out).
     pub map: String,
+    /// f20 and f23: a Shadow Tower run's floor set and difficulty, which the tower's window and
+    /// its Titan's bar name (`FUN_14038f610`), or none (left out). f21, the room, stays its
+    /// default 0: a run's rooms stand in one world, and a portal without a room of its own then
+    /// leads to "the next floor" (`FUN_14038da70`).
+    pub tower: Option<[i32; 2]>,
     /// f19, f24, f27 and f28: an adventure2 world's, as its file sets them, each left out unset.
     pub fields: WorldFields,
     /// f8: the scenario.
@@ -475,6 +480,7 @@ impl WorldDefinition {
             requirement_level: level,
             club: 0,
             map: String::new(),
+            tower: None,
             fields: file.map(|file| file.world.clone()).unwrap_or_default(),
             scenario: Scenario {
                 name: own_name,
@@ -562,6 +568,10 @@ impl WorldDefinition {
             requirement_level: level.unwrap_or(NO_ZONE_LEVEL),
             club: 0,
             map: String::new(),
+            tower: pinnacle.and_then(|pinnacle| {
+                let floor_set = i32::try_from(pinnacle.floor_set).ok()?;
+                Some([floor_set, pinnacle.difficulty? as i32])
+            }),
             fields: WorldFields::default(),
             scenario: Scenario {
                 name: String::new(),
@@ -624,6 +634,7 @@ impl WorldDefinition {
             requirement_level: NO_ZONE_LEVEL,
             club,
             map: String::new(),
+            tower: None,
             fields: WorldFields::default(),
             scenario: Scenario {
                 name: scenario.name.to_owned(),
@@ -675,6 +686,7 @@ impl WorldDefinition {
             requirement_level: NO_ZONE_LEVEL,
             club: 0,
             map: map.to_owned(),
+            tower: None,
             fields: WorldFields::default(),
             scenario: Scenario {
                 name: MINIGAME_SCENARIO_NAME.to_owned(),
@@ -762,6 +774,11 @@ impl WorldDefinition {
         }
         if !self.map.is_empty() {
             world.set(26, Val::Str(self.map.clone())).expect(IN_SCHEMA);
+        }
+        if let Some([floor_set, difficulty]) = self.tower {
+            let (floor_set, difficulty) = (Val::Int(floor_set.into()), Val::Int(difficulty.into()));
+            world.set(20, floor_set).expect(IN_SCHEMA);
+            world.set(23, difficulty).expect(IN_SCHEMA);
         }
         self.fields_into(&mut world);
         let bytes = world.encode();

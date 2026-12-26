@@ -345,6 +345,7 @@ impl HubData {
             requirement_level: NO_ZONE_LEVEL,
             club: 0,
             map: String::new(),
+            tower: None,
             fields: libretrv_world::worlds::adventure2::WorldFields::default(),
             scenario: Scenario {
                 name: world.scenario.clone(),
