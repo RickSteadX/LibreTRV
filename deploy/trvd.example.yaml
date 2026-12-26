@@ -48,6 +48,12 @@ world:
   # it stops and frees its thread and port. Its next visit within its lifetime brings it back as
   # it was (edits, cleared dungeons, fog). 0 keeps them loaded. Every empty world sleeps anyway.
   idle_stop: 10
+  # How many adventure worlds trvd keeps made and waiting, so that the first to enter one does not
+  # wait while it is made (0.1 to 0.5 s on a fast machine, a second or more on a small one). It
+  # makes them while it takes less than half the machine, one at a time: the places visited last,
+  # the next level up from each, then the rest. Each takes some 20 to 30 MB and sleeps until
+  # someone comes. 0 makes each at its first visit; 64 has every place's ready.
+  keep_ready: 4
   # Whether a world that falls asleep (nobody in it, nothing moving) lets go of its ground's
   # caches, made again the same when a player comes back, at some CPU then. Worth it on a small
   # machine.

@@ -25,6 +25,8 @@ use crate::world::Instance;
 use crate::world::host::geode::travel::CaveTrip;
 use crate::world::host::{HostedWorld, WorldHost};
 
+mod ready;
+
 /// How often trvd looks for a run's world whose players have all gone.
 const RUN_CHECK: Duration = Duration::from_secs(1);
 
@@ -1473,13 +1475,15 @@ pub(crate) async fn end_idle_overflow(
 
 /// Runs the clubs' fixture auto-pay (`crate::clubs::auto_pay`), [`end_idle_runs`],
 /// [`end_idle_delves`], [`end_idle_caves`], [`end_idle_minigames`], [`end_idle_club_worlds`], [`end_expired_worlds`],
-/// [`end_idle_worlds`] and [`end_idle_overflow`] every [`RUN_CHECK`] until trvd shuts down.
+/// [`end_idle_worlds`] and [`end_idle_overflow`] every [`RUN_CHECK`] until trvd shuts down, and
+/// keeps worlds ready for their next visitors ([`ready`]).
 pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
     let watched = Arc::clone(shared);
     shared.tracker.spawn(async move {
         let mut check = tokio::time::interval(RUN_CHECK);
         let mut empty = HashMap::new();
         let mut overflow_empty = HashMap::new();
+        let mut ready = ready::Ready::new(&watched, Instant::now());
         loop {
             tokio::select! {
                 () = watched.shutdown.cancelled() => break,
@@ -1491,9 +1495,12 @@ pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
                     end_idle_minigames(&watched, Instant::now).await;
                     end_idle_club_worlds(&watched, Instant::now).await;
                     end_expired_worlds(&watched, unix_now()).await;
+                    // Those that wait for their first visitor are empty for a reason.
+                    empty.retain(|world, _| !ready.waits(*world));
                     end_idle_worlds(&watched, &mut empty, Instant::now()).await;
                     let now = Instant::now();
                     end_idle_overflow(&watched, &mut overflow_empty, now, OVERFLOW_LINGER).await;
+                    ready.check(&watched, now).await;
                 }
             }
         }

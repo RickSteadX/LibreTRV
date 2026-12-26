@@ -52,6 +52,8 @@ world:
   # An empty adventure world, the Sky Realm or a lobby stops after 5 minutes instead of 10 and
   # comes back from its rows at the next join; a resting world lets go of its ground caches.
   idle_stop: 5
+  # Two worlds made ahead in quiet moments: the place visited last and the next, about 50 MB.
+  keep_ready: 2
   shed_on_rest: true
 
 telemetry:

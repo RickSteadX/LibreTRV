@@ -357,6 +357,12 @@ pub struct WorldConfig {
     /// default, ten years at most.
     #[serde(default = "default_world_idle_stop")]
     pub idle_stop: u64,
+    /// How many adventure worlds trvd keeps made and waiting for their next visitors
+    /// (`crate::travel::ready`), so that nobody waits while one is made. It makes them in quiet
+    /// moments, those of the places visited last first; each takes some 20 to 30 MB and sleeps.
+    /// 4 by default; 0 makes each at its first visit, 64 has every place's ready.
+    #[serde(default = "default_keep_ready")]
+    pub keep_ready: u16,
     /// Whether a world that falls asleep lets go of its ground's caches. Those are the encoded
     /// columns, the cell classes, the cell, cave and prop memos and the dungeons' cells. They are
     /// made again the same when a player comes back, at some CPU then. Off by default; on for a
@@ -1031,6 +1037,10 @@ fn default_new_account_start() -> bool {
 
 fn default_world_idle_stop() -> u64 {
     10
+}
+
+fn default_keep_ready() -> u16 {
+    4
 }
 
 fn default_map_stream_radius() -> u32 {

@@ -502,7 +502,7 @@ fn verdict(window: &BenchWindow) -> BenchVerdict {
 }
 
 /// The processor time trvd took so far; `None` where the system does not tell.
-fn process_time() -> Option<Duration> {
+pub(crate) fn process_time() -> Option<Duration> {
     let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
     // Past the name, which may hold spaces: user and system time, in hundredths of a second.
     let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
