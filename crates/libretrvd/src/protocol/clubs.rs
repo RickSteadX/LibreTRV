@@ -178,7 +178,7 @@ pub fn club_object(
         .expect(IN_SCHEMA)
         .set(15, Val::Int(progress.experience))
         .expect(IN_SCHEMA)
-        .set(16, Val::Int(progress.level.into()))
+        .set(16, Val::Int(progress.shown_level().into()))
         .expect(IN_SCHEMA)
         .set(21, Val::Int(today))
         .expect(IN_SCHEMA)

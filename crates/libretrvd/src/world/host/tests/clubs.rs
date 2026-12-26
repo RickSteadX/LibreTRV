@@ -1052,7 +1052,8 @@ fn club_adventure_raises_level() {
     assert_eq!(serve(&mut f, amount), 200);
     assert_eq!(serve(&mut f, amount), 0, "the day's cap is reached");
 
-    // The state: f15 within the level, f16 the level, f21 the day's, f25 the cap, f7 the entry.
+    // The state: f15 within the level, f16 the level, a new club's 1 and the one gained, f21 the
+    // day's, f25 the cap, f7 the entry.
     let book = clubs.read().unwrap();
     let found = book.club(club).unwrap();
     let bytes = crate::protocol::clubs::club_object(found, book.data(), |_| false, 0);
@@ -1060,7 +1061,7 @@ fn club_adventure_raises_level() {
     assert_eq!(view.notes(), []);
     let shown = |field| view.get(0, field);
     assert_eq!(shown(15), Some(Val::Int(100)));
-    assert_eq!(shown(16), Some(Val::Int(1)));
+    assert_eq!(shown(16), Some(Val::Int(2)));
     assert_eq!(shown(21), Some(Val::Int(100_000)));
     assert_eq!(shown(25), Some(Val::Bool(true)));
     let Some(Val::Obj(log)) = shown(7) else {
@@ -1075,7 +1076,7 @@ fn club_adventure_raises_level() {
     let level = Val::Int(LogKind::ClubLevelChanged.id().into());
     assert_eq!(
         (entry.get(0, 1), entry.get(0, 8)),
-        (Some(&level), Some(&Val::Int(1)))
+        (Some(&level), Some(&Val::Int(2)))
     );
     let at = crate::protocol::clubs::filetime(now);
     assert_eq!(entry.get(0, 2), Some(&Val::I64(at)));

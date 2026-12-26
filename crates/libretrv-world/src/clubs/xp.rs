@@ -1,6 +1,6 @@
 //! Club experience and levels. The record's f15 is the experience within the level. Its f16 is
-//! the level, 0 for a new club. Its f21 is the day's experience. Its f25 says the daily cap
-//! applies.
+//! the level, 1 for a new club ([`Progress::shown_level`]). Its f21 is the day's experience. Its
+//! f25 says the daily cap applies.
 
 use libretrv_content::tables::ClubLevels;
 use libretrv_store::{AccountId, ClubChange, ClubRow, ProgressRow};
@@ -36,7 +36,7 @@ impl ClubExperience {
 pub struct Progress {
     /// Its experience within its level (f15).
     pub experience: i64,
-    /// Its level (f16).
+    /// The levels it gained, 0 for a new club.
     pub level: u32,
     /// Its experience of the day ending at `day_ends` (f21).
     pub today: i64,
@@ -63,6 +63,14 @@ impl Progress {
             today: row.experience_today,
             day_ends: row.day_ends,
         }
+    }
+
+    /// The level the client is told (f16 and the log), the `prefabs/club/levels` row the club
+    /// holds. Row 0 takes no experience, so the client leaves it with the first
+    /// (`FUN_1405c0050`), and its bar shows the row's own experience as the next level's.
+    #[must_use]
+    pub fn shown_level(&self) -> u32 {
+        self.level + 1
     }
 
     /// The day's experience at `now_ms`: none once its day ended.
@@ -125,7 +133,11 @@ impl Book {
             progress.experience -= needed;
             progress.level += 1;
             let reached = LogKind::ClubLevelChanged.at(now_ms);
-            self.log(&mut plan, club, reached.detail(i64::from(progress.level)));
+            self.log(
+                &mut plan,
+                club,
+                reached.detail(i64::from(progress.shown_level())),
+            );
         }
         // f15 is an int: the highest level's count stops at its top.
         progress.experience = progress.experience.min(i64::from(i32::MAX));

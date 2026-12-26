@@ -206,7 +206,7 @@ impl FixtureData {
             .places
             .get(usize::from(kind))
             .and_then(|p| p.get(usize::from(index)));
-        row.is_some_and(|&row| row <= level + 1)
+        row.is_some_and(|&row| row <= level)
     }
 }
 
@@ -499,11 +499,12 @@ pub fn effects_of(
         .unwrap_or_default()
 }
 
-/// The club's level as the fixtures read it: the record's f16
-/// ([`crate::clubs::Club::progress`]).
+/// The club's level as the client counts it, the record's f16: the `club/levels` row it holds,
+/// which is 1 for a new club ([`crate::clubs::Progress::shown_level`]). The client compares it
+/// with the fixture's own (`FUN_1406aa5b0`).
 #[must_use]
 pub fn club_level(club: &Club) -> u32 {
-    club.progress.level
+    club.progress.shown_level()
 }
 
 /// Why a fixture request changes nothing, by the client's number for it (`FUN_14067bb90`, whose
@@ -701,7 +702,7 @@ pub fn plan(
             if fixtures.owned_of(prefab).is_some() {
                 return Err(FixtureRefusal::BadFixtureType);
             }
-            if def.level > level + 1 {
+            if def.level > level {
                 return Err(FixtureRefusal::InsufficientClubLevel);
             }
             if short(def.costs[0]) {
@@ -739,7 +740,7 @@ pub fn plan(
             if !table.open(*kind, *index, level) {
                 return Err(FixtureRefusal::SlotLocked);
             }
-            if def.level > level + 1 {
+            if def.level > level {
                 return Err(FixtureRefusal::InsufficientClubLevel);
             }
             if fixtures.at_place(*kind, *index).is_some() {
