@@ -1,0 +1,8 @@
+# Groups of collectables that stashes name and the install's collections no longer have (crate::world::host::unlocks):
+# each one's kind, the group its members are in now, and their paths there (each * any text).
+#
+# The Super Mount Stash names Corgi, Cat and Rat beside Adventure Box. The four hold 7, 7, 19 and 25 mounts, the shares of
+# its official odds (12.07 %, 12.07 %, 32.76 % and 43.1 % of 58). The first three stand in the Mount Taming Bench's now.
+- {group: Corgi, kind: mount, now: Mount Taming Bench, paths: collections/mount/dog_corgi*}
+- {group: Cat, kind: mount, now: Mount Taming Bench, paths: collections/mount/cat_*}
+- {group: Rat, kind: mount, now: Mount Taming Bench, paths: collections/mount/platypus_rat*}

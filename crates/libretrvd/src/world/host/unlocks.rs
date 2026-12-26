@@ -2,7 +2,7 @@
 //! results grant beyond items.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use libretrv_codec::RawMessage;
 use libretrv_content::tables::{
@@ -135,9 +135,34 @@ fn granted(
     }
 }
 
+/// data/stash_groups.yaml.
+const STASH_GROUPS_YAML: &str = include_str!("../../../../../data/stash_groups.yaml");
+
+/// A group stashes name whose members the install's collections hold under another
+/// (data/stash_groups.yaml).
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MovedGroup {
+    group: String,
+    /// Its kind's collection (`collection_<kind>`).
+    kind: String,
+    now: String,
+    paths: String,
+}
+
+/// The rows of data/stash_groups.yaml.
+fn moved_groups() -> &'static [MovedGroup] {
+    static ROWS: LazyLock<Vec<MovedGroup>> = LazyLock::new(|| {
+        serde_norway::from_str(STASH_GROUPS_YAML).expect("data/stash_groups.yaml reads")
+    });
+    &ROWS
+}
+
 /// What a stash draws from, each `KCollectionType` and key once, as the registry and the builder
-/// spell them. It draws the recipes of its groups when it draws recipes, and the collectables of
-/// its other kinds in the collection tables' groups of those names (`WorldContent::collections`).
+/// spell them. It draws the recipes of its groups when it draws recipes, the styles of the loot
+/// pools' groups of those names when it draws styles (the collection tables list none), and the
+/// collectables of its other kinds in the collection tables' groups (`WorldContent::collections`),
+/// a moved group's where they are now.
 fn drawn_from(
     content: &WorldContent,
     players: &PlayerBuilder,
@@ -148,12 +173,30 @@ fn drawn_from(
     };
     let named = |group: &&(String, Vec<String>)| draw.groups.contains(&group.0);
     let tables = content.collections.values().flatten().filter(named);
-    let keys = tables.flat_map(|(_, keys)| keys).filter_map(|key| {
+    let moved = moved_groups()
+        .iter()
+        .filter(|row| draw.groups.contains(&row.group));
+    let moved = moved.flat_map(|row| {
+        let groups = content.collections.get(&row.kind).into_iter().flatten();
+        let keys = groups.filter(|group| group.0 == row.now);
+        keys.flat_map(|(_, keys)| keys)
+            .filter(|key| libretrv_world::data::glob(&row.paths, key))
+    });
+    let keys = tables.flat_map(|(_, keys)| keys).chain(moved);
+    let keys = keys.filter_map(|key| {
         let kind = players.kind_of(key)?;
         Some((kind, players.collectable_key(kind, key)?.to_owned()))
     });
     let mut drawn: BTreeSet<(i64, String)> =
         keys.filter(|(kind, _)| draw.kinds.contains(kind)).collect();
+    let style = collection_type::EQUIPMENT_APPEARANCE;
+    if draw.kinds.contains(&style) {
+        let groups = content.style_groups.values().flatten();
+        let groups = groups.filter(|(name, _)| draw.groups.contains(name));
+        let looks = groups.flat_map(|(_, looks)| looks);
+        let keys = looks.filter_map(|look| players.collectable_key(style, &look.blueprint));
+        drawn.extend(keys.map(|key| (style, key.to_owned())));
+    }
     if draw.kinds.contains(&collection_type::RECIPE) {
         let recipes = draw
             .groups
@@ -661,6 +704,67 @@ impl WorldHost {
                 let grants = self.collected_mastery(track, &earned);
                 self.earn_track(store, session, track, &grants);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every stash of the install draws from something but those whose groups it no longer has.
+    /// The Super Mount Stash draws from its official 58 and the Super Style Stash from the
+    /// styles. An extra one is worth at the Loot Collector what the install's table says.
+    #[test]
+    fn install_stashes_draw_and_collect() {
+        use libretrv_content::tables::upgrade_station::DECONSTRUCTOR;
+        use libretrv_world::deconstruct::subject;
+        use libretrv_world::inventory::ItemData;
+
+        const GONE: [&str; 7] = [
+            "recipe_neoncity_resistor",
+            "recipe_radiant",
+            "recipe_shadow",
+            "style_fishing_chocolate",
+            "style_fishing_lava",
+            "style_fishing_plasma",
+            "style_fishing_water",
+        ];
+        let Some(root) = std::env::var_os("TRV_INSTALL").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let content = crate::world::tables::from_install(&root).unwrap();
+        let install = libretrv_content::Install::open(&root).unwrap();
+        let base = crate::world::content::BaseStats::of(libretrv_world::data::Data::builtin());
+        let players = PlayerBuilder::load(&install, base).unwrap();
+        let players = players.with_world(&content);
+        let pool = |def: &ItemDef| drawn_from(&content, &players, def).len();
+        let stashes = content.items.items.iter();
+        let stashes = stashes.filter(|def| def.random_unlock.is_some());
+        let empty = stashes.filter(|def| pool(def) == 0);
+        let empty: Vec<&str> = empty
+            .filter_map(|def| def.path.rsplit('/').next())
+            .collect();
+        assert_eq!(empty, GONE);
+        for (path, least, prefab, count) in [
+            ("chaotic", 400, "item/lootbox/chaoschest_notrade", 50),
+            ("mount_omni", 58, "item/crafting/flux", 1_000),
+            ("style_omni", 3_900, "item/crafting/flux", 1),
+            ("style_luxion", 200, "item/crafting/dragoncoin", 15),
+        ] {
+            let def = content.items.get(&format!("item/unlocker/{path}")).unwrap();
+            let drawn = pool(def);
+            assert!(
+                drawn >= least && (path != "mount_omni" || drawn == least),
+                "{path}: {drawn}"
+            );
+            let given = content
+                .deconstruct
+                .yields(&subject(def, &ItemData::default()), DECONSTRUCTOR);
+            let given: Vec<(&str, i64)> = (given.iter())
+                .map(|m| (m.prefab.as_str(), m.count))
+                .collect();
+            assert_eq!(given, [(prefab, count)], "{path}");
         }
     }
 }

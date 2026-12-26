@@ -97,7 +97,12 @@ impl Category {
     fn holds(self, def: &ItemDef) -> bool {
         match self {
             Self::Item(name) => def.category.eq_ignore_ascii_case(name),
-            Self::Collection(id) => def.collection == Some(id),
+            // Every kind a collectable gives or may draw (`FUN_14064c9a0`).
+            Self::Collection(id) => {
+                let drawn = def.random_unlock.as_ref();
+                drawn.is_some_and(|draw| draw.kinds.contains(&id))
+                    || def.unlocks.iter().any(|unlock| unlock.kind == id)
+            }
         }
     }
 }

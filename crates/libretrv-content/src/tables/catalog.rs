@@ -663,9 +663,10 @@ pub struct ItemDef {
     pub requirements: Vec<Requirement>,
     /// 0x170 section 1 field 0: how long its use channels, in seconds (a key's, 2.0).
     pub channel: Option<f64>,
-    /// 0x1BE: the collection type the Loot Collector routes a collectable by, its first
-    /// collectable's (`FUN_1405ad700`). It's -1 when it lists none or sets field 9, where the
-    /// client calls a function that's unread. `None` for an item that is no collectable.
+    /// 0x1BE: the collection type the Loot Collector routes a collectable by (`FUN_1405ad700`). A
+    /// stash's is its field 10, else the first kind it draws ([`RandomUnlock::kinds`],
+    /// `FUN_14064caf0`). Any other's is its first collectable's, -1 when it lists none. `None` for
+    /// an item that is no collectable.
     pub collection: Option<i64>,
     /// 0x370: the length of field 1, the Loot Collector's level of an item with
     /// it. `FUN_1405ad700` counts a list of 32-byte entries, probably field 1.
@@ -989,9 +990,14 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         channel: second(CHANNEL_COMPONENT).and_then(|channel| channel.get(0)?.as_f64()),
         collection: entity.component(COLLECTABLE_COMPONENT).map(|body| {
             let collectable = merged(body);
-            let first = objects(&collectable, 8).next().map(Collectable::read);
-            let unread = int(&collectable, 9).is_some_and(|set| set != 0);
-            first.filter(|_| !unread).map_or(-1, |first| first.kind)
+            let kind = if boolean(&collectable, 5, false) {
+                let own = int(&collectable, 10).filter(|&kind| kind != collection_type::NONE);
+                own.or_else(|| collectable.items(7)?.first()?.as_zigzag())
+            } else {
+                let mut listed = objects(&collectable, 8).map(Collectable::read);
+                listed.next().map(|first| first.kind)
+            };
+            kind.unwrap_or(collection_type::NONE)
         }),
         slot_count: component(&entity, 0x370, |o| {
             i64::try_from(o.items(1).map_or(0, <[_]>::len)).unwrap_or(i64::MAX)
