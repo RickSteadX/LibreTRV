@@ -873,7 +873,9 @@ fn near_pell(instance: &Instance, session: SessionId) -> bool {
 }
 
 /// `SelectModuleForSlot (global, asked)` of `session`'s player at `now`: what goes
-/// out at once (a companion or reliquary moved outside a cave).
+/// out at once, outside a cave. That is the bags' move and the new bindings, which the suit's
+/// window reads (`FUN_1401a82a0`); a world's entry outside a cave binds nothing, as the official
+/// hubs' six.
 pub fn choose(
     registry: &mut Registry,
     store: &mut Store,
@@ -936,8 +938,16 @@ pub fn choose(
         if !fits_tool {
             return Err(Refusal::NotModule);
         }
+        let listed = |suit: &Suit| {
+            let player = registry.player(session);
+            player.map_or([-1; 10], |player| {
+                list_bindings(&player.inventory, &content, suit)
+            })
+        };
+        let was = listed(&suit);
         suit.choose_tool(asked, global);
         suit.save(store, account);
+        let bound = listed(&suit);
         if let Some(live) = live_mut(registry, session) {
             live.suit = suit;
             if near {
@@ -945,8 +955,19 @@ pub fn choose(
                 live.due
                     .push((at, vec![asked, current], InventoryUpdate::default()));
             }
+            return Ok(Vec::new());
         }
-        return Ok(Vec::new());
+        let changed = was.iter().zip(&bound).enumerate();
+        let bindings = changed
+            .filter(|(_, (was, now))| was != now)
+            .map(|(at, (_, &now))| (40 + at, now))
+            .collect();
+        return Ok(vec![bound_outside(
+            session,
+            entity,
+            InventoryUpdate::default(),
+            bindings,
+        )]);
     }
     // A companion or reliquary: into its 0x3AA slot from the GeodeInventory.
     let wanted = if asked == second.slot_type { 48 } else { asked };
@@ -972,11 +993,36 @@ pub fn choose(
         live.due.push((at, vec![asked], update));
         return Ok(Vec::new());
     }
-    let others = match registry.located(session) {
+    let others: Vec<SessionId> = match registry.located(session) {
         Ok((_, instance)) => instance.sessions().filter(|&to| to != session).collect(),
         Err(_) => Vec::new(),
     };
-    Ok(inventory_events(session, entity, update, others))
+    let global = global_slot(ContainerKind::Modules, slot);
+    let slot_type = usize::try_from(asked).ok();
+    let bindings = slot_type.zip(global).into_iter().collect();
+    let mut events = vec![bound_outside(session, entity, update.clone(), bindings)];
+    let shown = inventory_events(session, entity, update, others);
+    events.extend(shown.into_iter().filter(|event| event.to != session));
+    Ok(events)
+}
+
+/// The answer to a choice of `session`'s player `player` outside a cave: its bags' moves and the
+/// slot types bound anew. No upgrade or stat of a module holds there.
+fn bound_outside(
+    session: SessionId,
+    player: EntityId,
+    update: InventoryUpdate,
+    bindings: Vec<(usize, i64)>,
+) -> Outgoing {
+    let answer = LoadoutEvent::Bound {
+        player,
+        update,
+        modules_size: 0,
+        modules: Vec::new(),
+        bindings,
+        stats: StatChange::default(),
+    };
+    Outgoing::new(session, WorldEvent::Loadout(answer))
 }
 
 /// `UnlockNextSlot (global)` on 0x35C of `session`'s player: the item taken, the

@@ -287,8 +287,8 @@ fn bound_set(messages: &[RawMessage]) -> Vec<(u64, Val)> {
 
 /// A choice near Pell binds 91 ms on in one own update. ArmorMods moves to a new key the first
 /// time and is told again under it after. A module chosen for 42 out of 43 leaves 43 empty. Far
-/// from Pell, or in the hub, the choice is stored, nothing is told, and the next cave entry binds
-/// it. A fixed type is refused. The list outlives a logout.
+/// from Pell the choice is stored, nothing is told, and the next cave entry binds it. In the hub
+/// the binding is told at once, for the suit's window. A fixed type is refused. The list outlives a logout.
 #[test]
 fn choices_bind_near_pell() {
     let (mut f, cave) = loadout_fixture();
@@ -380,12 +380,12 @@ fn choices_bind_near_pell() {
     );
     f.host.leave(&mut f.store, SessionId(1));
 
-    // In the hub: stored alone; the cave entry after the logout binds it.
+    // In the hub: the binding alone; the cave entry after the logout binds it too.
     let (mut in_hub, _) = f.join(1, alice, 41);
     let t3 = Instant::now();
     select(&mut f, 1, (1901, 42), t3);
     f.host.think(&mut f.store, t3 + ms(500));
-    assert!(bound_set(&drain(&mut in_hub)).is_empty());
+    assert_eq!(bound_set(&drain(&mut in_hub)), [(42, Val::Int(1901))]);
     f.host.leave(&mut f.store, SessionId(1));
     join_in(&mut f, cave, 1, alice);
     let bound = entry_bindings(&mut f, 1);
