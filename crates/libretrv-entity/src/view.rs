@@ -719,25 +719,24 @@ fn read(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Val>
                 .map(|(_, item)| read(item, element, flags))
                 .collect::<Option<_>>()?,
         },
-        // Entries made fresh (op 1 alone) or read into (op 2 alone) inside a changed object.
-        Value::IntMapDelta { entries, .. }
-            if entries
+        // Elements read into those the holder has, inside a changed object.
+        Value::VectorDelta {
+            count,
+            reset: None,
+            entries,
+            ..
+        } => Val::Elements {
+            count: *count,
+            items: entries
                 .iter()
-                .all(|(_, e)| matches!(e, DeltaEntry::Replace(_)))
-                || entries
-                    .iter()
-                    .all(|(_, e)| matches!(e, DeltaEntry::Update(_))) =>
-        {
-            let fresh = matches!(entries.first(), Some((_, DeltaEntry::Replace(_))));
-            let entries = entries
-                .iter()
-                .map(|(key, entry)| Some((int_key(*key), read(entry.value()?, element, flags)?)))
-                .collect::<Option<_>>()?;
-            if fresh {
-                Val::Inserted(entries)
-            } else {
-                Val::Entries(entries)
-            }
+                .map(|(index, item)| Some((*index, read(item, element, flags)?)))
+                .collect::<Option<_>>()?,
+        },
+        Value::IntMapDelta { entries, .. } if of_one_op(entries) => {
+            changed_entries(entries, int_key, element, flags)?
+        }
+        Value::MapDelta { entries, .. } if of_one_op(entries) => {
+            changed_entries(entries, |key| key, element, flags)?
         }
         Value::Tagged { .. }
         | Value::VectorDelta { .. }
@@ -746,6 +745,33 @@ fn read(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Val>
         | Value::StringMapDelta { .. } => return unreadable(flags),
     };
     Some(val)
+}
+
+/// Whether a changed map's `entries` are all made fresh (op 1) or all read into the holder's
+/// (op 2), as [`Val::Inserted`] and [`Val::Entries`] hold them.
+fn of_one_op(entries: &[(u64, DeltaEntry<'_>)]) -> bool {
+    let fresh = |entry: &DeltaEntry<'_>| matches!(entry, DeltaEntry::Replace(_));
+    let into = |entry: &DeltaEntry<'_>| matches!(entry, DeltaEntry::Update(_));
+    entries.iter().all(|(_, entry)| fresh(entry)) || entries.iter().all(|(_, entry)| into(entry))
+}
+
+/// A changed map's `entries` ([`of_one_op`]), each key read by `key`.
+fn changed_entries(
+    entries: &[(u64, DeltaEntry<'_>)],
+    key: impl Fn(u64) -> u64,
+    element: Expect<'_>,
+    flags: &mut Flags,
+) -> Option<Val> {
+    let fresh = matches!(entries.first(), Some((_, DeltaEntry::Replace(_))));
+    let entries = entries
+        .iter()
+        .map(|(at, entry)| Some((key(*at), read(entry.value()?, element, flags)?)))
+        .collect::<Option<_>>()?;
+    Some(if fresh {
+        Val::Inserted(entries)
+    } else {
+        Val::Entries(entries)
+    })
 }
 
 /// `expect` when `value` fits it, else nothing expected (`flags.mistyped`): the value is read by
@@ -1082,7 +1108,7 @@ fn owned_run(run: &[u8]) -> Option<Vec<(u64, Vec<u8>)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Body, BuildError, EntityBuilder, ObjectBuilder, wires};
+    use crate::{Body, BuildError, Delta, EntityBuilder, ObjectBuilder, wires};
 
     // Delta forms trvd sends: seen forms of the official server,
     // not captures.
@@ -1518,6 +1544,55 @@ mod tests {
             binfab::encode_document(&binfab::parse_sections_delta(&slots)),
             slots
         );
+    }
+
+    /// A list and a map changed inside an entry patched in place read back as they were built: a
+    /// gem's slot (0x2D8 f0, a class's twelve) and a fuel pool's change (0x1CC f1).
+    #[test]
+    fn changes_inside_objects_read_back() {
+        let slot = Obj::new().with(0, Val::Null).with(1, Val::Int(0));
+        let entry = Val::Obj(Obj::new().with(
+            0,
+            Val::Elements {
+                count: 12,
+                items: vec![(5, Val::Obj(slot))],
+            },
+        ));
+        let mut gems = Delta::new(0x2d8).unwrap();
+        gems.patch_entry(0, 3, entry.clone()).unwrap();
+        let bytes = gems.encode();
+        let view = ComponentView::parse_delta(0x2d8, &bytes).unwrap();
+        assert_eq!(view.notes(), []);
+        let told = view.patch(0, 0).unwrap().entries;
+        assert_eq!(told, [(3, Change::Update(entry))]);
+
+        for (fresh, built) in [
+            (
+                false,
+                Val::Entries(vec![(2, Val::Int(7)), (9, Val::Int(1))]),
+            ),
+            (true, Val::Inserted(vec![(4, Val::Int(3))])),
+        ] {
+            let op = |value| match fresh {
+                true => DeltaEntry::Replace(value),
+                false => DeltaEntry::Update(value),
+            };
+            let (Val::Entries(entries) | Val::Inserted(entries)) = &built else {
+                unreachable!()
+            };
+            let value = Value::MapDelta {
+                count: entries.len() as u64,
+                entries: (entries.iter())
+                    .map(|(key, value)| match value {
+                        Val::Int(value) => (*key, op(Value::Varint(zigzag(*value)))),
+                        other => panic!("{other:?}"),
+                    })
+                    .collect(),
+                element: Element::Scalar(0x0),
+            };
+            let mut flags = Flags::default();
+            assert_eq!(read(&value, Expect::default(), &mut flags), Some(built));
+        }
     }
 
     #[test]
