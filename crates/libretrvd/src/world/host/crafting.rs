@@ -120,8 +120,12 @@ impl WorldHost {
         match self.registry.begin_craft(session, &request, now) {
             Ok(count) => debug!(session = %session, recipe, count, "a craft begins"),
             Err(refusal) => {
-                debug!(session = %session, recipe, %refusal, "a craft refused; nothing answers it");
+                debug!(session = %session, recipe, %refusal, "a craft refused");
                 self.count_refused(&refusal);
+                if let Some(key) = refusal.key() {
+                    let notice = protocol::clubs::club_notice(key, &[]);
+                    self.deliver_frame(session, vec![notice], Delivery::Reliable);
+                }
             }
         }
     }

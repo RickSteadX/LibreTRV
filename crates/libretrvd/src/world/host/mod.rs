@@ -3149,10 +3149,11 @@ impl WorldHost {
             }
             return;
         }
-        // A placed portal trvd serves the world of: the world change, which ends the interaction
-        // (`crate::travel`).
+        // A placed portal: the world change, which ends the interaction (`crate::travel`), or for a
+        // world trvd does not serve the refusal, and the interaction cancelled below.
         if let Some(to) = self.placed_portal(session, subject)
             && self.take_trip(session, to)
+            && to != crate::travel::Destination::Unserved
         {
             debug!(session = %session, ?to, "through a placed portal");
             return;
@@ -3466,7 +3467,7 @@ impl WorldHost {
     }
 
     /// Returns where the object shown as `subject` in the world of `session`'s player leads, when
-    /// it is one of the install's portals and trvd serves its world
+    /// it is one of the install's portals to a kind of world trvd has
     /// ([`crate::travel::portal_destination`]). It is a placed portal, or a hub portal among the
     /// spawns of the world's entry ([`WorldHost::entry_spawn`]). The geode hub's portal leads to
     /// the hub, the hub's to the geode hub.

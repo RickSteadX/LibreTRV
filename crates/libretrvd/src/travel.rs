@@ -35,6 +35,8 @@ const RUN_CHECK: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Destination {
     Hub,
+    /// The world of a portal trvd does not serve now: refused as the atlas refuses one.
+    Unserved,
     /// The adventure world of a tier, made on its first visit.
     Tier(ZoneLevel),
     /// A world named by its id (an admin's `world.tp`), served on demand when trvd serves it so
@@ -185,7 +187,8 @@ impl Served {
 /// zone level. A bottle world's does too: its 0x134's biome names no world trvd keeps apart. A
 /// type-14 portal goes by its key (0x134 f3, seen `adventure2portal_flood` on the Drowned World's
 /// rank portals). It leads to the adventure2 world whose file's portal key it is, at the portal's
-/// level, when that world is among `served` and its file serves the level, else none. Any other,
+/// level, when that world is among `served` and its file serves the level, else
+/// [`Destination::Unserved`], as the geode hub without `geode_hub`. Any other,
 /// the Radiant Ruins', leads to the Sky Realm. The tutorial's (the Potion of Learning's) leads to
 /// a tutorial world, which [`serve_tutorial`] refuses where trvd serves none.
 pub(crate) fn portal_destination(
@@ -195,7 +198,8 @@ pub(crate) fn portal_destination(
 ) -> Option<Destination> {
     let level = || ZoneLevel::new(u8::try_from(portal.level).ok()?);
     match portal.kind {
-        HUB_PORTAL if portal.hub == GEODE_HUB => geode_hub.then_some(Destination::GeodeHub),
+        HUB_PORTAL if portal.hub == GEODE_HUB && geode_hub => Some(Destination::GeodeHub),
+        HUB_PORTAL if portal.hub == GEODE_HUB => Some(Destination::Unserved),
         HUB_PORTAL => Some(Destination::Hub),
         TUTORIAL_PORTAL => Some(Destination::Tutorial),
         ADVENTURE_PORTAL => level().map(Destination::Tier),
@@ -205,10 +209,10 @@ pub(crate) fn portal_destination(
             let Some(key) = file else {
                 return Some(Destination::SkyRealm);
             };
-            let level = level().filter(|&level| key.file().serves(level))?;
-            served
-                .contains(&key)
-                .then_some(Destination::Adventure2(key, level))
+            let level = level().filter(|&level| served.contains(&key) && key.file().serves(level));
+            Some(level.map_or(Destination::Unserved, |level| {
+                Destination::Adventure2(key, level)
+            }))
         }
         _ => None,
     }
@@ -1554,6 +1558,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
     let mut fresh = false;
     let target = match to {
         Destination::Hub => live_hub(shared).await,
+        Destination::Unserved => return Err(protocol::WORLD_NOT_FOUND),
         Destination::Tier(tier) => {
             admit(shared, session, tier).await?;
             let main = match served_tier(shared, tier) {
@@ -1768,7 +1773,7 @@ mod tests {
         // while trvd serves no geode hub, else to it.
         assert_eq!(to(HUB_PORTAL, 0, -1), Some(Destination::Hub));
         assert_eq!(to(HUB_PORTAL, 0, 0), Some(Destination::Hub));
-        assert_eq!(to(HUB_PORTAL, 0, GEODE_HUB), None);
+        assert_eq!(to(HUB_PORTAL, 0, GEODE_HUB), Some(Destination::Unserved));
         let geode = portal(HUB_PORTAL, 0, GEODE_HUB);
         assert_eq!(
             portal_destination(&geode, true, &[]),
@@ -1798,7 +1803,10 @@ mod tests {
             portal_destination(&rank9, false, &both),
             Some(Destination::Adventure2(drowned, ZoneLevel::new(9).unwrap()))
         );
-        assert_eq!(portal_destination(&rank9, false, &[]), None);
+        assert_eq!(
+            portal_destination(&rank9, false, &[]),
+            Some(Destination::Unserved)
+        );
         // The Cursed Skylands' rank-10 portal.
         let skylands = WorldKey::of(libretrv_world::worlds::adventure2::SKYLANDS).unwrap();
         let rank10 = keyed("adventure2portal_highlands", 10);

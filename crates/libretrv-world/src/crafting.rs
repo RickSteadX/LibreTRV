@@ -69,6 +69,27 @@ pub enum CraftRefusal {
     InsufficientMaterials,
 }
 
+impl CraftRefusal {
+    /// The text the client's crafting window gives for it (`FUN_14026df60`); `None` for the ones
+    /// that window has no words for.
+    #[must_use]
+    pub fn key(self) -> Option<&'static str> {
+        Some(match self {
+            Self::NotInWorld | Self::Busy | Self::LimitReached => return None,
+            Self::NotFound => "$Crafting_FailureReason_NotFound",
+            Self::NotAllowed => "$Crafting_FailureReason_NotAllowed",
+            Self::Unavailable => "$Crafting_FailureReason_Unavailable",
+            Self::InsufficientSkill => "$Crafting_FailureReason_InsufficientSkill",
+            Self::CannotCollect => "$Crafting_FailureReason_CannotCollect",
+            Self::InsufficientInventorySpace => {
+                "$Crafting_FailureReason_InsufficientInventorySpace"
+            }
+            Self::RequirementsNotMet => "$Crafting_FailureReason_RequirementsNotMet",
+            Self::InsufficientMaterials => "$Crafting_FailureReason_InsufficientMaterials",
+        })
+    }
+}
+
 /// A craft as the client asks for it (`BeginCrafting`), with what the host knows of it.
 #[derive(Clone, Copy)]
 pub struct CraftRequest<'a> {

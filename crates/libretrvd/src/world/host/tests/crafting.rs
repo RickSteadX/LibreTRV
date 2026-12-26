@@ -612,7 +612,8 @@ fn weekly_recipe_cost_rises() {
         assert_eq!(held(&f), (ore, n as u64));
     }
     craft(&mut f, 300);
-    assert!(drain(&mut to_alice).is_empty(), "8 ore needed, none held");
+    let short = protocol::clubs::club_notice("$Crafting_FailureReason_InsufficientMaterials", &[]);
+    assert_eq!(drain(&mut to_alice), [short], "8 ore needed, none held");
 
     let alice = f.host.members[&SessionId(1)].account;
     f.host.leave(&mut f.store, SessionId(1));
@@ -844,7 +845,10 @@ fn crafted_unlock_granted_once() {
     let own = craft(&mut f, "recipe_zq_teach", 0);
     let collections = update_components(&own[0][0]).pop().unwrap().1;
     assert_eq!(known_recipes(&collections).unwrap(), ["recipe_zq_lamp"]);
-    assert!(craft(&mut f, "recipe_zq_teach", 1).is_empty(), "known");
+    // What the player has already is refused, with the client's own words for it.
+    let had = protocol::clubs::club_notice("$Crafting_FailureReason_CannotCollect", &[]);
+    let had = [[had]];
+    assert_eq!(craft(&mut f, "recipe_zq_teach", 1), had);
 
     let own = craft(&mut f, "recipe_zq_mage", 2);
     let wires: Vec<u64> = update_components(&own[0][0]).iter().map(|c| c.0).collect();
@@ -855,7 +859,7 @@ fn crafted_unlock_granted_once() {
     );
     let owned = f.store.profile().owned_classes(alice).unwrap();
     assert!(owned.iter().any(|class| class == "icemage"));
-    assert!(craft(&mut f, "recipe_zq_mage", 3).is_empty(), "owned");
+    assert_eq!(craft(&mut f, "recipe_zq_mage", 3), had);
 
     let own = craft(&mut f, "recipe_zq_mount", 4);
     let wires: Vec<u64> = update_components(&own[0][0]).iter().map(|c| c.0).collect();
@@ -865,16 +869,13 @@ fn crafted_unlock_granted_once() {
             .stored_collected(&mut f.store, alice)
             .holds(2, &mount)
     );
-    assert!(craft(&mut f, "recipe_zq_mount", 5).is_empty(), "owned");
+    assert_eq!(craft(&mut f, "recipe_zq_mount", 5), had);
     // A claim's collectable too.
     let own = craft(&mut f, "recipe_zq_cart", 6);
     let wires: Vec<u64> = update_components(&own[0][0]).iter().map(|c| c.0).collect();
     assert_eq!(wires, [0x1bc], "the collections, the magrider earned");
-    assert!(craft(&mut f, "recipe_zq_cart", 7).is_empty(), "owned");
-    assert!(
-        craft(&mut f, "recipe_zq_fish", 8).is_empty(),
-        "no such fish"
-    );
+    assert_eq!(craft(&mut f, "recipe_zq_cart", 7), had);
+    assert_eq!(craft(&mut f, "recipe_zq_fish", 8), had, "no such fish");
     let ore = f
         .host
         .registry
