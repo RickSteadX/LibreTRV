@@ -1303,10 +1303,7 @@ async fn net_event(
             crafting_event(player, entry, &event, &name).await;
             Ok(())
         }
-        forge
-            if event.event_constant == Some(net_event::FORGE_COMPONENT_ID)
-                && net_event::FORGE_EVENTS.contains(&forge) =>
-        {
+        forge if net_event::is_forge(forge, event.event_constant) => {
             forge_event(player, entry, &event, &name).await;
             Ok(())
         }

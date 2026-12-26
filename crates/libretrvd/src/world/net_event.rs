@@ -986,6 +986,17 @@ pub const CLEAR_STORED_ITEM: &str = "ClearStoredItem";
 pub const FORGE_COMPONENT_ID: u32 = component(CLEAR_STORED_ITEM);
 /// The forge events (`crate::world::game`), each with [`FORGE_COMPONENT_ID`].
 pub const FORGE_EVENTS: [&str; 3] = [UPGRADE_ITEM, PREVIEW_UPGRADE_ITEM, CLEAR_STORED_ITEM];
+/// Whether the event `name` with field 4 `component` is a forge window's: one of [`FORGE_EVENTS`],
+/// or a module's or a companion's `UpgradeItem`, which their stations send on the own 0x372
+/// ([`UPGRADE_SLOT_COMPONENT_ID`], `FUN_140182400`).
+#[must_use]
+pub fn is_forge(name: &str, component: Option<u32>) -> bool {
+    match component {
+        Some(FORGE_COMPONENT_ID) => FORGE_EVENTS.contains(&name),
+        Some(UPGRADE_SLOT_COMPONENT_ID) => name == UPGRADE_ITEM,
+        _ => false,
+    }
+}
 /// The answer to a gem's upgrade, `(int result)`, an item RPC on the gem's 0x2D2 (its
 /// handler; seen S1 as `(int 2)`).
 pub(crate) const ON_UPGRADE_FINISHED: &str = "OnUpgradeFinished";
@@ -1881,6 +1892,15 @@ mod tests {
         assert_eq!(set_class_number(&[Param::F32(1.0)]), None);
         assert_eq!(set_class_number(&[]), None);
         assert_eq!(set_class_number(&[Param::Uint(u64::MAX)]), None);
+    }
+
+    #[test]
+    fn upgrade_stations_reach_the_forge() {
+        assert!(is_forge(UPGRADE_ITEM, Some(FORGE_COMPONENT_ID)));
+        assert!(is_forge(UPGRADE_ITEM, Some(441)), "a module's");
+        assert!(!is_forge(RESET_UPGRADE_SLOT, Some(441)));
+        assert!(!is_forge(CLEAR_STORED_ITEM, Some(441)));
+        assert!(!is_forge(UPGRADE_ITEM, None));
     }
 
     #[test]
