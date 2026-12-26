@@ -67,7 +67,7 @@ impl Progress {
 
     /// The level the client is told (f16 and the log), the `prefabs/club/levels` row the club
     /// holds. Row 0 takes no experience, so the client leaves it with the first
-    /// (`FUN_1405c0050`), and its bar shows the row's own experience as the next level's.
+    /// (`FUN_140590900`), and its bar shows the row's own experience as the next level's.
     #[must_use]
     pub fn shown_level(&self) -> u32 {
         self.level + 1

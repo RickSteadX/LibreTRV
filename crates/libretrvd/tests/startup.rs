@@ -659,7 +659,7 @@ fn builds_the_archive_hub_without_an_entry() {
         stdout.contains("the hub: world.dungeon_archive's kit 2020_winter"),
         "{stdout}"
     );
-    assert!(stdout.contains("237 markers, its floor at 84"), "{stdout}");
+    assert!(stdout.contains("238 markers, its floor at 84"), "{stdout}");
     assert!(
         stdout.contains("the hub's entry, built by trvd"),
         "{stdout}"

@@ -501,7 +501,7 @@ pub fn effects_of(
 
 /// The club's level as the client counts it, the record's f16: the `club/levels` row it holds,
 /// which is 1 for a new club ([`crate::clubs::Progress::shown_level`]). The client compares it
-/// with the fixture's own (`FUN_1406aa5b0`).
+/// with the fixture's own (`FUN_14067a5b0`).
 #[must_use]
 pub fn club_level(club: &Club) -> u32 {
     club.progress.shown_level()

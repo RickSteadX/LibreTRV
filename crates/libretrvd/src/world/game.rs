@@ -1827,7 +1827,7 @@ async fn movement(
             trace!("the world host is gone; the load not told");
         }
         // Not with the entry: the client marks the Welcome screen as shown and then closes every
-        // window as it leaves its loading screen (FUN_140281ed0, FUN_140466c60). None in a
+        // window as it leaves its loading screen (103-475 `0x140281ed0`, `0x140466c60`). None in a
         // tutorial world, so that it first opens in the hub, nor in the Drowned World.
         if player.context.welcome {
             conn.send(&protocol::login_bonus(player.entity.0)).await?;

@@ -2446,7 +2446,11 @@ mod tests {
         let source = FilePieces::new(KitLimits::DEFAULT);
         let spawn = libretrv_world::provisional::HUB_SPAWN_COLUMN;
         let stamp = PlazaStamp::assembled(Arc::new(kit), &source, HUB_KIT_ORIGIN, spawn).unwrap();
-        assert_eq!((stamp.objects().len(), stamp.ground()), (237, 84));
+        assert_eq!((stamp.objects().len(), stamp.ground()), (238, 84));
+        // The public Delve Gateway among them, from its block of kind 177.
+        let gateway = "placeable/matchmaker_delve_public_interactive";
+        let gateways = (stamp.objects().iter()).filter(|marker| marker.path == gateway);
+        assert_eq!(gateways.count(), 1);
         assert_eq!((origins.len(), stamp.origins()), (64, origins));
         assert!(stamp.holds(2, 2) && stamp.holds(126, 126));
         assert!(!stamp.holds(1, 64) && !stamp.holds(127, 64) && !stamp.holds(64, 127));
