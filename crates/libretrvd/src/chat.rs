@@ -1626,7 +1626,7 @@ pub(crate) fn leave(session: &Session, channel: &str) -> RawMessage {
 
 /// The name `session`'s player goes by, as `NM_USERNAME` gave it to its client.
 pub(crate) fn shown_name(session: &Session) -> String {
-    protocol::account_name(session.account.label.as_deref(), session.account.id.0)
+    protocol::account_name(session.label(), session.account.id.0)
 }
 
 /// Answers a `!` line of an account in `admin.chat_accounts`: carries the command out, logs its

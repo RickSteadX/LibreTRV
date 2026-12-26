@@ -248,3 +248,39 @@ async fn lists_commands_and_answers_say() {
         player.world.stays_open(Duration::from_millis(10)).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whispers_reach_a_name_just_chosen() {
+    // Beta has no name yet and types it at its first login.
+    let items = &libretrvd::world::tables::placeholder().items;
+    let entry = libretrvd::HubEntry::synthetic(None).unwrap();
+    let start = libretrv_world::new_start::NewStart::builtin().clone();
+    let harness = Harness::start_with(Options {
+        content: Some(std::sync::Arc::new(entry.with_new_start(start, items))),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(ALPHA, "Alpha").await;
+    harness.allow_unnamed(BETA).await;
+    let mut alpha = enter(&harness, ALPHA, EMAIL_A, 1).await;
+    let mut beta = enter_naming(&harness, BETA, EMAIL_B, 2, Some("Beta")).await;
+
+    alpha.as_conn.send(&whisper("Beta", "welcome")).await;
+    let copy = as_line(&mut alpha.as_conn).await;
+    assert_eq!(copy, owned("Alpha", Some("Beta"), "welcome", "#WHISPER"));
+    let heard = as_line(&mut beta.as_conn).await;
+    assert_eq!(heard, owned("Alpha", None, "welcome", "#WHISPER"));
+
+    beta.as_conn.send(&whisper("Alpha", "thanks")).await;
+    let copy = as_line(&mut beta.as_conn).await;
+    assert_eq!(copy, owned("Beta", Some("Alpha"), "thanks", "#WHISPER"));
+    let heard = as_line(&mut alpha.as_conn).await;
+    assert_eq!(heard, owned("Beta", None, "thanks", "#WHISPER"));
+
+    let chatlist = session_data(wire::ChatChannelListRequest {
+        channel_name: Some(Secret::new(HUB_SAY.to_owned())),
+        ..Default::default()
+    });
+    alpha.as_conn.send(&chatlist).await;
+    assert_eq!(listed(&mut alpha.as_conn).await, ["Alpha", "Beta"]);
+}

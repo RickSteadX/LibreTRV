@@ -6,8 +6,6 @@ mod support;
 
 use std::sync::Arc;
 
-use libretrv_admin::{AccountAllowParams, GlyphAccountId, ImportSkipParams, Request};
-use libretrv_admin::{AccountRef, results::AccountSummary, results::ImportStatus};
 use libretrv_client::{ClientConfig, Event, TestIdentity};
 use libretrv_store::auth::{CodeKind, NewCode, digest};
 use libretrv_store::{Actor, Store};
@@ -25,27 +23,6 @@ fn tutorial_entry() -> Arc<libretrvd::HubEntry> {
     let items = &libretrvd::world::tables::placeholder().items;
     let entry = libretrvd::HubEntry::synthetic(None).unwrap();
     Arc::new(entry.with_new_start(start, items))
-}
-
-/// Allows `glyph` without a display name, as a sign-up makes an account, and skips its import;
-/// returns its local id.
-async fn allow_unnamed(harness: &Harness, glyph: u64) -> u64 {
-    let mut admin = harness.admin().await;
-    let account: AccountSummary = admin
-        .call_as(&Request::AccountAllow(AccountAllowParams {
-            glyph_account_id: GlyphAccountId::new(glyph.to_string()).unwrap(),
-            display_name: None,
-        }))
-        .await
-        .unwrap();
-    let _: ImportStatus = admin
-        .call_as(&Request::ImportSkip(ImportSkipParams {
-            account: AccountRef::Id(account.id),
-            confirm: true,
-        }))
-        .await
-        .unwrap();
-    account.id.0
 }
 
 const TICKET_KEY: [u8; libretrv_codec::SIGNING_KEY_LEN] = [9; libretrv_codec::SIGNING_KEY_LEN];
@@ -95,7 +72,7 @@ async fn new_account_starts_in_tutorial() {
 
     // The newcomer holds nothing: its login goes to a tutorial world, no kind on the assignment,
     // kind 0.
-    allow_unnamed(&harness, newcomer).await;
+    harness.allow_unnamed(newcomer).await;
     let player = login_with(harness.as_addr(), naming(newcomer, &["Newbie"])).await;
     assert_eq!(player.world_kind(), None, "a tutorial world");
     let tutorials: Vec<_> = (harness.server().worlds().into_iter())
@@ -138,7 +115,7 @@ async fn new_account_names_itself() {
 
     // A name another account holds is refused, letter case aside; the next is taken, and the login
     // goes on to the tutorial world (the name prompt before the world assignment).
-    let id = allow_unnamed(&harness, newcomer).await;
+    let id = harness.allow_unnamed(newcomer).await;
     let mut player = login_with(harness.as_addr(), naming(newcomer, &["veteran", "Newbie"])).await;
     let events = held(&mut player).await;
     let refused = events
