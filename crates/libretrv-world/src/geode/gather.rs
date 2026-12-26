@@ -418,7 +418,8 @@ pub(crate) fn due(registry: &mut Registry, world: WorldId, now: Instant) -> Vec<
     }
 }
 
-/// The break of `pos` for `session`'s player: the drop, then the block's change.
+/// The break of `pos` for `session`'s player: the drop, then the block's change. The player is
+/// told of it too: its client puts a block it broke back unless a change of the cell comes.
 fn break_cell(
     registry: &mut Registry,
     world: WorldId,
@@ -438,14 +439,18 @@ fn break_cell(
     let cell = instance.cell_at(pos, instance.is_open());
     let body = instance.body_at(pos);
     let letter = instance.geode.as_ref().map_or('a', |cave| cave.letter);
-    let applied = match instance.break_block(session, pos, tool) {
-        Ok(applied) if applied.change.is_some() => applied,
-        Ok(_) => return Vec::new(),
+    let mut applied = match instance.break_block(session, pos, tool) {
+        Ok(applied) => applied,
         Err(error) => {
             debug!(%session, ?pos, %error, "a cave cell did not break");
             return Vec::new();
         }
     };
+    let Some(change) = applied.change else {
+        return Vec::new();
+    };
+    let own = WorldEvent::BlocksChanged(vec![change]);
+    applied.events.push(Outgoing::new(session, own));
     let Some(cell) = cell else {
         return applied.events;
     };

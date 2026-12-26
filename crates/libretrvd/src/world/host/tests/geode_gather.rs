@@ -248,7 +248,8 @@ fn charge(f: &Fixture) -> u32 {
 
 /// The omni tool at hardness 300 hits gleamstone for 17 at Mining 115 with f4 300 and costs 2
 /// N-Charge a pulse. Its break gives gleamstone, +1 reliquary charge and +10 tome in one own
-/// update. A pulse on ancient gears (400) sends nothing and costs nothing.
+/// update, and Alice is told of the cell. A pulse on ancient gears (400) sends nothing and costs
+/// nothing.
 #[test]
 fn omni_tool_mines_and_charges() {
     let (mut f, cave, mut to_alice) = gather_fixture(false);
@@ -302,6 +303,7 @@ fn omni_tool_mines_and_charges() {
     }
     assert_eq!(pulses, (30 + amount - 1) / amount);
     assert_eq!((held(&f, GLEAM), charge(&f)), (1, 1));
+    assert_eq!(wear_and_changes(&mut f, 1).1, [gleam]);
     let told = drain(&mut to_alice);
     let claim = own_parts(&told)
         .into_iter()
@@ -317,7 +319,7 @@ fn omni_tool_mines_and_charges() {
 
 /// The omni tool's `ConfirmBlockDestruction (list[vec3])` on 437 is the cave's. A cell one pulse
 /// left within the slack breaks without a second pulse. A cell too hard for the tool is refused
-/// and stands. The call is still served, not left to the build path.
+/// and stands. Alice is told of both. The call is still served, not left to the build path.
 #[test]
 fn omni_confirm_breaks_worn_cell() {
     let (mut f, cave, mut to_alice) = gather_fixture(false);
@@ -346,6 +348,7 @@ fn omni_confirm_breaks_worn_cell() {
     later(&mut f, 300);
     assert_eq!(held(&f, GLEAM), 0, "one pulse of 17 leaves the 30 standing");
     drain(&mut to_alice);
+    damaged(&mut f, 1);
     let confirm = |cells: &[[i32; 3]]| Call {
         name: "ConfirmBlockDestruction".into(),
         component: Some(437),
@@ -365,6 +368,12 @@ fn omni_confirm_breaks_worn_cell() {
     );
     later(&mut f, 300);
     assert_eq!(held(&f, GLEAM), 1, "the confirmed cell broke");
+    let told = wear_and_changes(&mut f, 1).1;
+    assert_eq!(
+        told,
+        [gears, gleam],
+        "the refused cell at once, then the break"
+    );
     let instance = f.host.registry().instance(cave).unwrap();
     let shown = instance.cell_at(BlockPos::new(31, 218, 31), false);
     assert_eq!(shown.map(|c| c.kind), Some(27), "the refused cell stands");
