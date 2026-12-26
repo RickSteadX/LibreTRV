@@ -101,6 +101,7 @@ fn objects_turn_with_piece() {
             pos: [i32::from(turns), 1, 0],
             prefab: format!("o{turns}"),
             turns,
+            tilt: 0,
         })
         .collect();
     let cells = PieceCells {

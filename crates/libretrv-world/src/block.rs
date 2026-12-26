@@ -663,6 +663,7 @@ mod tests {
                 value,
             },
             places: None,
+            record: Vec::new(),
         }
     }
 

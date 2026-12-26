@@ -18,6 +18,9 @@ pub const MAX_OBJECT_PATH: usize = 256;
 /// Rotations are quarter turns, `0..OBJECT_ROTATIONS`.
 pub const OBJECT_ROTATIONS: u8 = 4;
 
+/// Tilts are the building tool's three bits, `0..OBJECT_TILTS`.
+pub const OBJECT_TILTS: u8 = 8;
+
 /// An object to place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewObject {
@@ -27,6 +30,8 @@ pub struct NewObject {
     pub pos: [i32; 3],
     /// Quarter turns about the vertical axis, below [`OBJECT_ROTATIONS`].
     pub rotation: u8,
+    /// How it hangs, below [`OBJECT_TILTS`]: 0 on a floor, 1 on the wall behind it.
+    pub tilt: u8,
     /// The account that placed it; `None` for the server.
     pub owner: Option<AccountId>,
     /// The item it was placed from; `None` when the server placed it.
@@ -46,6 +51,8 @@ pub struct PlacedObject {
     pub pos: [i32; 3],
     /// Quarter turns about the vertical axis.
     pub rotation: u8,
+    /// How it hangs ([`NewObject::tilt`]).
+    pub tilt: u8,
     /// The account that placed it; `None` for the server.
     pub owner: Option<AccountId>,
     /// The item it was placed from; `None` when the server placed it, and for objects placed
@@ -55,7 +62,8 @@ pub struct PlacedObject {
     pub created_at: OffsetDateTime,
 }
 
-const OBJECT_COLUMNS: &str = "id, world_id, path, x, y, z, rotation, owner_id, created_at, item";
+const OBJECT_COLUMNS: &str =
+    "id, world_id, path, x, y, z, rotation, owner_id, created_at, item, tilt";
 
 fn object_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlacedObject> {
     Ok(PlacedObject {
@@ -67,6 +75,7 @@ fn object_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlacedObject> {
         owner: row.get(7)?,
         created_at: row.get::<_, Ts>(8)?.0,
         item: row.get(9)?,
+        tilt: row.get(10)?,
     })
 }
 
@@ -79,9 +88,14 @@ fn check(object: &NewObject) -> Result<()> {
             "an object's path and item must be 1 to {MAX_OBJECT_PATH} bytes without control characters"
         )));
     }
-    if object.rotation >= OBJECT_ROTATIONS {
+    check_turn(object.rotation, object.tilt)
+}
+
+fn check_turn(rotation: u8, tilt: u8) -> Result<()> {
+    if rotation >= OBJECT_ROTATIONS || tilt >= OBJECT_TILTS {
         return Err(StoreError::InvalidInput(format!(
-            "an object's rotation must be below {OBJECT_ROTATIONS} quarter turns"
+            "an object's rotation must be below {OBJECT_ROTATIONS} quarter turns, its tilt below \
+             {OBJECT_TILTS}"
         )));
     }
     Ok(())
@@ -100,8 +114,9 @@ fn insert(conn: &Connection, world: WorldId, object: &NewObject) -> Result<Place
     check(object)?;
     let [x, y, z] = object.pos;
     let mut put = conn.prepare_cached(&format!(
-        "INSERT INTO placed_objects (world_id, path, x, y, z, rotation, owner_id, created_at, item)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO placed_objects (world_id, path, x, y, z, rotation, owner_id, created_at, item,
+                                     tilt)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          RETURNING {OBJECT_COLUMNS}"
     ))?;
     put.query_row(
@@ -114,7 +129,8 @@ fn insert(conn: &Connection, world: WorldId, object: &NewObject) -> Result<Place
             object.rotation,
             object.owner,
             Ts(ts::now()),
-            object.item
+            object.item,
+            object.tilt
         ],
         object_from_row,
     )
@@ -204,18 +220,14 @@ impl PlacedObjects<'_> {
         Ok(removed)
     }
 
-    /// Turns one object to `rotation` quarter turns in place, its id and storage kept (a gameplay
-    /// write, not audited), and returns it.
-    pub fn turn(&mut self, id: ObjectId, rotation: u8) -> Result<PlacedObject> {
-        if rotation >= OBJECT_ROTATIONS {
-            return Err(StoreError::InvalidInput(format!(
-                "an object's rotation must be below {OBJECT_ROTATIONS} quarter turns"
-            )));
-        }
+    /// Turns one object to `rotation` quarter turns, hung by `tilt`, in place, its id and storage
+    /// kept (a gameplay write, not audited), and returns it.
+    pub fn turn(&mut self, id: ObjectId, rotation: u8, tilt: u8) -> Result<PlacedObject> {
+        check_turn(rotation, tilt)?;
         let conn = &self.store.conn;
         conn.execute(
-            "UPDATE placed_objects SET rotation = ?2 WHERE id = ?1",
-            params![id, rotation],
+            "UPDATE placed_objects SET rotation = ?2, tilt = ?3 WHERE id = ?1",
+            params![id, rotation, tilt],
         )?;
         get(conn, id)?.ok_or(StoreError::ObjectNotFound(id))
     }

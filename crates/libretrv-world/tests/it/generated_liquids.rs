@@ -187,6 +187,7 @@ fn fishing_pools_on_liquid_surfaces() {
             value: 0,
         },
         places: None,
+        record: Vec::new(),
     });
     let items = PlaceableItems {
         items: items.collect(),

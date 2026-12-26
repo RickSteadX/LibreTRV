@@ -78,6 +78,7 @@ fn gateways() -> (Fixture, Desk, UnboundedReceiver<Ask>) {
             value: 0,
         },
         places: Some(places.into()),
+        record: Vec::new(),
     };
     let placeable = PlaceableItems {
         items: vec![
@@ -158,6 +159,7 @@ fn place(f: &mut Fixture, item: &str, cell: [i32; 3]) -> Option<EntityId> {
         pos: cell,
         item: item.as_bytes().to_vec().into(),
         orientation: 1,
+        tilt: 0,
     };
     f.host
         .build(&mut f.store, SessionId(1), request, Instant::now());

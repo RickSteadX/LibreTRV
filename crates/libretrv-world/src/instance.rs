@@ -629,6 +629,7 @@ fn harvest_view(object: &crate::adventure::harvest::HarvestObject) -> ObjectView
         path: object.path.clone(),
         cell: BlockPos::new(x, y, z),
         rotation: object.rotation,
+        tilt: 0,
         owner: None,
         entity: Some(entity),
     }
@@ -807,10 +808,13 @@ fn hub_ground_of(generator: &dyn TerrainGenerator) -> Option<&Arc<crate::Generat
 }
 
 /// The cell `object` holds under it (crate::objects): a player's object (its own or a
-/// cornerstone's fixture) of an item with a material; none for the server's.
+/// cornerstone's fixture) of an item with a material. The server's have one only where the client
+/// draws the object from it.
 fn anchor_of(content: &WorldContent, object: &ObjectView) -> Option<Cell> {
-    object.owner?;
-    content.objects.anchor(&object.path, object.rotation)
+    if object.owner.is_none() {
+        content.objects.record(&object.path)?;
+    }
+    (content.objects).anchor(&object.path, object.rotation, object.tilt)
 }
 
 /// The run's rooms on their pads `generator`'s terrain is made of, if it is.
@@ -1161,6 +1165,16 @@ impl Instance {
         self.blocks().block_at(pos)
     }
 
+    /// Whether a block or an object may be placed over what stands at `pos`: air, a liquid or
+    /// another kind the building tool takes over ([`crate::block_kinds::placed_over`]).
+    #[must_use]
+    pub fn replaceable(&self, pos: BlockPos) -> bool {
+        let block = self.block_at(pos);
+        block.is_air()
+            || block_cell(&self.content.blocks, block)
+                .is_some_and(|cell| crate::block_kinds::placed_over(cell.kind))
+    }
+
     /// The generated terrain at `pos`, ignoring edits and cornerstones.
     pub fn generated_block_at(&self, pos: BlockPos) -> Block {
         if pos.is_in(&self.config.bounds) {
@@ -1265,6 +1279,12 @@ impl Instance {
         self.object_cells
             .get(&pos)
             .and_then(|id| self.objects.get(id))
+    }
+
+    /// The record of the object on `pos` that the client draws from its cell
+    /// ([`crate::objects::ObjectCatalog::record`]).
+    fn record_at(&self, pos: BlockPos) -> Option<&Arc<[u8]>> {
+        self.content.objects.record(&self.object_at(pos)?.path)
     }
 
     /// Number of placed objects.
@@ -1409,6 +1429,15 @@ impl Instance {
             .filter(|(_, cell)| blocks.bodied(cell.kind))
             .filter_map(|&(index, _)| Some((index, self.body_at(pos_in_column(origin, index))?)))
             .collect();
+        // The decorations', over the ground's own records (crate::objects).
+        for &pos in self.anchors.keys() {
+            if let Some(index) = index_in_column(origin, pos)
+                && let Some(record) = self.record_at(pos)
+            {
+                bodies.retain(|&(at, _)| at != index);
+                bodies.push((index, Arc::clone(record)));
+            }
+        }
         // The bodies the server set, over the ground's own records (crate::minigame).
         for (index, body) in self.set_bodies.in_column(origin) {
             bodies.retain(|&(at, _)| at != index);
@@ -1465,9 +1494,13 @@ impl Instance {
             cells.extend(edited);
             cells.sort_unstable_by_key(|&(index, _)| index);
         }
-        // The cells players' objects hold, over any of them (crate::objects).
-        for (&pos, &cell) in &self.anchors {
+        // The cells placed objects hold, over any of them (crate::objects).
+        let shown = self.blocks();
+        for &pos in self.anchors.keys() {
             let Some(index) = index_in_column(origin, pos) else {
+                continue;
+            };
+            let Some(cell) = shown.base_cell(pos, self.is_open()) else {
                 continue;
             };
             match cells.binary_search_by_key(&index, |&(at, _)| at) {
@@ -1476,7 +1509,6 @@ impl Instance {
             }
         }
         // The flowed cells shown over any of them (crate::flow).
-        let shown = self.blocks();
         for (index, _) in self.flow.layer.in_column(origin) {
             let Some(entry) = shown.flowed_at(pos_in_column(origin, index)) else {
                 continue;
@@ -2471,6 +2503,9 @@ impl Instance {
         if let Some(body) = self.set_bodies.get(pos) {
             return Some(Arc::clone(body));
         }
+        if let Some(record) = self.record_at(pos) {
+            return Some(Arc::clone(record));
+        }
         if let Some(body) = self.club_plant_body(pos) {
             return Some(body);
         }
@@ -2647,23 +2682,23 @@ impl Instance {
     // placed objects
 
     /// Checks that `editor` (`None` for the server) may place `spec` (crate::objects). It needs a
-    /// path and rotation that can be stored, and the guard's checks. The cell must hold air and
-    /// no object (nor one of `taken`, the cells of a batch before it). There must be room for
-    /// another object besides `taken`.
+    /// path, rotation and tilt that can be stored, and the guard's checks. The cell must take a
+    /// block ([`Instance::replaceable`]) and hold no object (nor one of `taken`, the cells of a
+    /// batch before it). There must be room for another object besides `taken`.
     pub(crate) fn check_object_site(
         &self,
         editor: Option<AccountId>,
         spec: &ObjectSpec,
         taken: &HashSet<BlockPos>,
     ) -> Result<EditTarget, RejectReason> {
-        objects::check_object(&spec.path, spec.rotation)?;
+        objects::check_object(&spec.path, spec.rotation, spec.tilt)?;
         let target = guard::authorize_object(&self.rules(), editor, spec.cell)?;
         if target != EditTarget::World && crate::chests::is_community_chest(&spec.path) {
             return Err(RejectReason::InvalidObject);
         }
         if self.object_cells.contains_key(&spec.cell)
             || taken.contains(&spec.cell)
-            || !self.block_at(spec.cell).is_air()
+            || !self.replaceable(spec.cell)
         {
             return Err(RejectReason::Occupied);
         }
@@ -2707,28 +2742,29 @@ impl Instance {
         if let Some(cell) = anchor {
             self.anchors.insert(object.cell, cell);
         }
+        let drawn = self.content.objects.record(&object.path).is_some();
         let shown: Vec<SessionId> = self
             .sessions()
             .filter(|&session| self.has_column(session, object.cell))
             .collect();
-        if !shown.is_empty() && object.entity.is_none() {
+        if !shown.is_empty() && object.entity.is_none() && !drawn {
             object.entity = Some(self.sim.ids.next());
         }
+        self.objects.insert(object.id, object.clone());
         let mut events = Vec::new();
         if anchor.is_some() {
-            // The block of the change is the world's, air; the cell sent is the one shown.
+            // The block of the change is the world's; the cell sent is the one shown.
             let change = BlockChange {
                 pos: object.cell,
-                block: Block::Air,
+                block: self.block_at(object.cell),
             };
             let event = WorldEvent::BlocksChanged(vec![change]);
             events.extend(Outgoing::each(shown.iter().copied(), &event));
         }
-        events.extend(Outgoing::each(
-            shown,
-            &WorldEvent::ObjectPlaced(object.clone()),
-        ));
-        self.objects.insert(object.id, object.clone());
+        if !drawn {
+            let event = WorldEvent::ObjectPlaced(object.clone());
+            events.extend(Outgoing::each(shown, &event));
+        }
         (object, events)
     }
 
@@ -2800,9 +2836,10 @@ impl Instance {
         pick: impl Fn(&ObjectView) -> bool,
     ) -> Vec<Outgoing> {
         let (ids, walkers) = (&self.sim.ids, &self.walkers);
+        let catalog = &self.content.objects;
         self.objects
             .values_mut()
-            .filter(|object| pick(object))
+            .filter(|object| pick(object) && catalog.record(&object.path).is_none())
             .flat_map(|object| {
                 object.entity.get_or_insert_with(|| ids.next());
                 // A walking creature away from home is sent its position (crate::npcs).
@@ -2845,14 +2882,22 @@ impl Instance {
             cornerstone.take_fixture(id);
         }
         self.object_cells.remove(&object.cell);
-        self.anchors.remove(&object.cell);
+        let held = self.anchors.remove(&object.cell).is_some();
         let entity = object.entity;
         debug!(world = %self.world.id, object = %id, "object removed");
-        let events = self.to_all(&WorldEvent::ObjectRemoved {
+        let mut events = self.to_all(&WorldEvent::ObjectRemoved {
             id,
             cell: object.cell,
             entity,
         });
+        // What its cell covered shows again: a removal alone gives back air.
+        let block = self.block_at(object.cell);
+        if held && !block.is_air() {
+            let pos = object.cell;
+            let change = WorldEvent::BlocksChanged(vec![BlockChange { pos, block }]);
+            let holders = (self.sessions()).filter(|&session| self.has_column(session, pos));
+            events.extend(Outgoing::each(holders, &change));
+        }
         Some((object, events))
     }
 

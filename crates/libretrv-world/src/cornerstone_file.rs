@@ -212,6 +212,7 @@ impl CornerstoneFile {
                 path: placed.spawn.clone(),
                 cell: fixture.cell,
                 turn: fixture.turn,
+                tilt: fixture.tilt,
                 item: Some(placed.item.clone()),
             });
             let index = linear_index(fixture.cell, LOT_DIMS);
@@ -266,6 +267,7 @@ mod tests {
                 cell: [0, 70, 0],
                 turn: 3,
                 item: None,
+                tilt: 0,
             }],
         };
         let mut written = Vec::new();

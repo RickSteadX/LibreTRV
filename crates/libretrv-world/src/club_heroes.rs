@@ -740,6 +740,7 @@ impl Registry {
             path: path.to_owned(),
             cell,
             rotation: rally.object_turns(),
+            tilt: 0,
             owner: None,
             entity: Some(entity),
         };

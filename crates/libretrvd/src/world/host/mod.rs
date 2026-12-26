@@ -7288,9 +7288,8 @@ impl WorldHost {
                         .unwrap_or_else(|| vec![pos])
                 });
                 let placeable = |cell: &[i32; 3]| {
-                    let free = (self.registry.instance(world)).is_some_and(|instance| {
-                        instance.block_at(build::block_pos(*cell)).is_air()
-                    });
+                    let free = (self.registry.instance(world))
+                        .is_some_and(|instance| instance.replaceable(build::block_pos(*cell)));
                     let allowed =
                         to.is_none() || self.registry.may_place(session, build::block_pos(*cell));
                     let ruled = self.placement_refused(session, &item, *cell).is_none();
@@ -7325,7 +7324,11 @@ impl WorldHost {
                 pos,
                 item,
                 orientation,
-            } => self.place_object(store, world, session, at, pos, &item, orientation),
+                tilt,
+            } => {
+                let turned = (build::object_turns(orientation), build::object_tilt(tilt));
+                self.place_object(store, world, session, at, pos, &item, turned);
+            }
             BuildRequest::Framework {
                 pos,
                 item,
@@ -7676,7 +7679,7 @@ impl WorldHost {
         at: [f32; 3],
         pos: [i32; 3],
         item: &[u8],
-        orientation: i64,
+        turned: (u8, u8),
     ) {
         let object = std::str::from_utf8(item)
             .ok()
@@ -7696,9 +7699,8 @@ impl WorldHost {
             self.show_cells(&[session], world, &[pos]);
             return;
         }
-        let rotation = build::quarter_turns(orientation);
         // A Delve Gateway stands live in its placer's lot (`delves::gateway`).
-        let gateway = (&object, build::block_pos(pos), rotation);
+        let gateway = (&object, build::block_pos(pos), turned);
         if self.place_gateway(store, world, session, gateway) {
             return;
         }
@@ -7707,7 +7709,7 @@ impl WorldHost {
             session,
             &object,
             build::block_pos(pos),
-            rotation,
+            turned,
         ) {
             Ok(placement) => {
                 self.registry.forget_wear(world, build::block_pos(pos));

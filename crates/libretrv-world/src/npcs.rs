@@ -414,6 +414,7 @@ pub fn good_karma(
                     path: row.prefab.clone(),
                     cell: BlockPos::new(x, y, z),
                     rotation: (draws.unit() * 4.0) as u8 % 4,
+                    tilt: 0,
                 });
                 break;
             }

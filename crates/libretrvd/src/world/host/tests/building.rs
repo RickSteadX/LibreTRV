@@ -30,6 +30,7 @@ fn building() -> Fixture {
             value,
         },
         places: None,
+        record: Vec::new(),
     };
     let items = PlaceableItems {
         items: vec![

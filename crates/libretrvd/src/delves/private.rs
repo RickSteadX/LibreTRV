@@ -262,7 +262,7 @@ impl GatewayKinds {
                 let Some(row) = data.kind_of(item, &forced) else {
                     continue;
                 };
-                let places = libretrv_content::tables::placement(&prefab).and_then(|(_, at)| at);
+                let places = libretrv_content::tables::placement(&prefab).and_then(|(_, at, _)| at);
                 let Some(places) = places else {
                     continue;
                 };

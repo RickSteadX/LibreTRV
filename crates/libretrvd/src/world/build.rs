@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use libretrv_codec::RawMessage;
+use libretrv_content::blueprint::anchor_object_turns;
 use libretrv_content::kiwi::Cell;
 use libretrv_world::{BlockCatalog, BlockId, BlockPos};
 
@@ -95,11 +96,13 @@ pub(crate) enum BuildRequest {
         tool: u32,
     },
     /// Place the object the held item at `item` places on the cell `pos`, turned by
-    /// `orientation` (`SetPlacement`'s fourth parameter).
+    /// `orientation` and hung by `tilt` (`SetPlacement`'s fourth and third parameters: the tool
+    /// sets the third to 1 on a wall, `FUN_140584540`).
     PlaceObject {
         pos: [i32; 3],
         item: Bytes,
         orientation: i64,
+        tilt: i64,
     },
     /// Build the framework of the held item at `item` (its prefab path), the blueprint `name`, on
     /// the cell `pos`, turned by `rotation`; `blueprint` is that blueprint once the
@@ -283,10 +286,22 @@ pub(crate) fn line_cells(from: [i32; 3], to: [i32; 3], cap: usize) -> Option<Vec
     (walked && !short).then_some(cells)
 }
 
-/// Quarter turns of a placed object from `SetPlacement`'s orientation int.
+/// The quarter turns of `SetPlacement`'s orientation int, +90 degrees each.
 pub(crate) fn quarter_turns(orientation: i64) -> u8 {
     // `rem_euclid(4)` is 0 to 3.
     orientation.rem_euclid(4) as u8
+}
+
+/// A placed object's quarter turns from `SetPlacement`'s orientation int: the client counts them as
+/// a blueprint anchor's, from a yaw of 180 degrees (`FUN_140586d90`).
+pub(crate) fn object_turns(orientation: i64) -> u8 {
+    anchor_object_turns(quarter_turns(orientation))
+}
+
+/// How an object hangs from `SetPlacement`'s third parameter, the tool's three bits.
+pub(crate) fn object_tilt(tilt: i64) -> u8 {
+    // Masked to 3 bits, it fits.
+    (tilt & 7) as u8
 }
 
 /// `DamageBlocks`' blocks, `(list[vec3])`; at most [`MAX_DAMAGE_CELLS`], the rest dropped.

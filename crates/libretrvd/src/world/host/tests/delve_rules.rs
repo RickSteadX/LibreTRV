@@ -68,6 +68,7 @@ fn content(bomb: Option<&(AbilityUse, Vec<Prefab>)>) -> Arc<libretrv_world::Worl
             value,
         },
         places: None,
+        record: Vec::new(),
     };
     let items = PlaceableItems {
         items: vec![placeable(BLUE, 24, 0x1638), placeable(STONE, 3, 0)],

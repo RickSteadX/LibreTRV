@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::catalog::{float, objects, text};
 use super::effects::{boolean, double, floats, paths, prefab_key, whole, wholes};
-use super::items::PLACEMENT_COMPONENT;
+use super::items::{PLACEMENT_COMPONENT, placement_record};
 use super::recipes::Requirement;
 use super::stations::INTERACTION_REQUIREMENT_COMPONENT;
 use crate::binfab::{self, Document, Object, Value};
@@ -471,26 +471,13 @@ impl PlantItem {
     fn read(path: &str, body: &[u8]) -> Option<Self> {
         let doc = binfab::parse_sections(body);
         let material = (doc.sections.iter()).find_map(|section| section.get(0)?.as_object())?;
-        let mut cell = Vec::new();
-        if let Some(at) = material.fields.iter().position(|field| field.number == 2) {
-            if let Some(first) = material.fields[at].value.as_object() {
-                binfab::encode_object(first, &mut cell);
-            }
-            let rest = &material.fields[at + 1..];
-            if rest.first().is_some_and(|field| field.number <= 2) {
-                let second = Object {
-                    fields: rest.to_vec(),
-                };
-                binfab::encode_object(&second, &mut cell);
-            }
-        }
         let refusals = doc.sections.iter().rev().find_map(|s| whole(s, 4));
         Some(Self {
             path: path.to_owned(),
             kind: whole(material, 0).unwrap_or(0),
             value: whole(material, 1).unwrap_or(0),
             refusals: refusals.unwrap_or(0),
-            body: cell,
+            body: placement_record(material),
         })
     }
 }

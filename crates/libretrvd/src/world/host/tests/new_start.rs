@@ -162,6 +162,7 @@ fn first_claim_raises_starter_build() {
             cell: [8, 50, 8],
             turn: 0,
             item: None,
+            tilt: 0,
         }],
         ..CornerstoneFile::default()
     };

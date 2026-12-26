@@ -819,6 +819,7 @@ impl WorldHost {
                     path: portal.clone(),
                     cell: self.on_ground(hub, data.portal_at),
                     rotation: 0,
+                    tilt: 0,
                 };
                 events.extend(self.registry.stand_object(store, hub, &spec));
                 info!(world = %hub, portal, "the hub stands a PvP match's portal");

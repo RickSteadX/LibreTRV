@@ -168,7 +168,9 @@ pub use moderation::{
     AddressBanRow, AltRow, Moderation, MuteChannel, NOTE_MAX, NewSanction, NoteRow, ReportRow,
     SanctionKind, SanctionRow, ServerSetting,
 };
-pub use objects::{MAX_OBJECT_PATH, NewObject, OBJECT_ROTATIONS, PlacedObject, PlacedObjects};
+pub use objects::{
+    MAX_OBJECT_PATH, NewObject, OBJECT_ROTATIONS, OBJECT_TILTS, PlacedObject, PlacedObjects,
+};
 pub use operations::{ERASE_ACTION, EraseReport, GIFT_ALL_ACTION, RESTORE_ACTION, RestoreReport};
 pub use profile::{
     BADGE_COLLECTION, CLASS_COLLECTION, Character, CollectionEntry, InventoryItem, MarkerWork,

@@ -4,22 +4,28 @@
 //! columns are the made-up ones of `columns.rs`; nothing comes from a capture.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
+use libretrv_content::tables::{PlaceableItem, PlaceableItems, PlacementMaterial};
 use libretrv_store::{Store, WorldKind};
 use libretrv_world::stream::{StreamSettings, column_distance};
 use libretrv_world::{
-    BlockPos, EntityId, InstanceConfig, ObjectSpec, ObjectView, Outgoing, PlayerSeed, Position,
-    Rotation, SessionId, WorldEvent, WorldFactory, WorldSpec,
+    BlockPos, EntityId, InstanceConfig, ObjectCatalog, ObjectSpec, ObjectView, Outgoing,
+    PlayerSeed, Position, Rotation, SKY_LIGHT, SessionId, WorldContent, WorldEvent, WorldFactory,
+    WorldSpec,
 };
 
-use crate::columns::{ENTRY, terrain};
+use crate::columns::{ENTRY, decoded, terrain};
 use crate::common::*;
 
 /// A hub made of the made-up columns, streamed as `stream` says; with `views` false it keeps no
 /// column views.
 fn harness(stream: Option<StreamSettings>, views: bool) -> Harness {
+    harness_of(content(), stream, views)
+}
+
+fn harness_of(content: Arc<WorldContent>, stream: Option<StreamSettings>, views: bool) -> Harness {
     let terrain = terrain();
-    let content = content();
     let flat = flat_worlds(&content.blocks);
     let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
         let mut setup = flat.setup(spec)?;
@@ -410,11 +416,13 @@ fn placed_objects_keep_entity_id() {
             path: "placeable/deco/plant_01".into(),
             cell: cell_in([32, 32]),
             rotation: 0,
+            tilt: 0,
         },
         ObjectSpec {
             path: "placeable/crafting/forge_interactive".into(),
             cell: cell_in([80, 80]),
             rotation: 1,
+            tilt: 0,
         },
     ];
     let outcome = t
@@ -572,4 +580,58 @@ fn refuses_oversized_stream_radius() {
         radius: libretrv_world::stream::MAX_STREAM_RADIUS + 1,
     });
     assert!(config.validate().is_err());
+}
+
+/// A decoration of the server's goes out as its cell with its record, in the change as it is
+/// placed and in its map column after, and no entity is spawned for it.
+#[test]
+fn decoration_travels_in_its_column() {
+    const LAMP: &str = "placeable/deco/zq_lamp";
+    let record = [&[0x68, LAMP.len() as u8], LAMP.as_bytes(), &[0x1E]].concat();
+    let mut content = Arc::unwrap_or_clone(content());
+    let items = PlaceableItems {
+        items: vec![PlaceableItem {
+            path: LAMP.into(),
+            material: PlacementMaterial {
+                block_type: 59,
+                flags: 0,
+                value: 0,
+            },
+            places: Some(LAMP.into()),
+            record: record.clone(),
+        }],
+    };
+    content.objects = ObjectCatalog::from_items(&items, &content.blocks, |_| true);
+    let stream = Some(StreamSettings { radius: 32 });
+    let mut t = harness_of(Arc::new(content), stream, true);
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let (hub, cell) = (t.hub, cell_in([32, 32]));
+    let spec = ObjectSpec {
+        path: LAMP.into(),
+        cell,
+        rotation: 2,
+        tilt: 1,
+    };
+    let placed = (t.registry)
+        .admin_place_objects(&mut t.store, server(), hub, &[spec], None, None)
+        .unwrap();
+    let [Outgoing { event, .. }] = &placed.events[..] else {
+        panic!("{:?}", placed.events);
+    };
+    assert!(matches!(event, WorldEvent::BlocksChanged(cells) if cells[0].pos == cell));
+    assert!(t.registry.show_objects(SessionId(1)).unwrap().is_empty());
+
+    let sent = t.hub().column([32, 32], false).unwrap().unwrap();
+    let column = decoded(&sent.column);
+    let shown = t.hub().cell_at(cell, false).unwrap();
+    // Half a turn is the client's turn 0, faced 180 degrees.
+    assert_eq!((shown.kind, shown.data), (59, 1 << 24));
+    assert_eq!(shown.light, SKY_LIGHT);
+    let [x, y, z] = [cell.x - 32, cell.y, cell.z - 32].map(|v| v as usize);
+    assert_eq!(column.cell(x, y, z), Some(shown));
+    let records = column.chunks[y / 16].records().unwrap().block_entities;
+    let at = [x, y % 16, z].map(|v| v as i32);
+    let body = records.iter().find(|entity| entity.pos == at);
+    assert_eq!(body.map(|entity| &entity.body), Some(&record));
 }

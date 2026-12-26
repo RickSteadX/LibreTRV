@@ -4312,6 +4312,7 @@ mod tests {
             path: TITLE_REGISTRAR.to_owned(),
             cell: libretrv_world::BlockPos::new(86, 84, 61),
             rotation: 1,
+            tilt: 0,
         };
         let stands = |[_, y, _]: [i32; 3]| y == 84;
         let (on, placement) = hub.on_plaza(&[marker], |_, _| true, stands, 83, |_| true);

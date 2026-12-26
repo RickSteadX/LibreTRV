@@ -488,6 +488,7 @@ async fn puppet_runs_private_delve() {
             pos: cell,
             item: STEPPER.as_bytes().to_vec().into(),
             orientation: 1,
+            tilt: 0,
         };
         host.build(store, session, request, Instant::now());
         let hub = host.registry.world_of(session).unwrap();

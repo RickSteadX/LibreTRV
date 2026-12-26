@@ -276,6 +276,7 @@ mod tests {
                         pos,
                         prefab: prefab.into(),
                         turns: 0,
+                        tilt: 0,
                     })
                     .collect(),
                 ..PieceCells::default()

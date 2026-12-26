@@ -1999,6 +1999,7 @@ mod tests {
                 rotation: 0,
                 owner: None,
                 item: None,
+                tilt: 0,
             };
             let placed = store.objects().place(world, &object).is_ok()
                 && store.chunk_edits().upsert(world, 0, 0, 0, b"edit").is_ok();

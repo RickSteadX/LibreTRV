@@ -1125,6 +1125,7 @@ mod tests {
                         value: 0,
                     },
                     places: None,
+                    record: Vec::new(),
                 })
                 .collect(),
         };

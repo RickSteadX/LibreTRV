@@ -71,6 +71,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(47, "0047_delve_world.sql"),
     migration!(48, "0048_geode_cave.sql"),
     migration!(49, "0049_board_scores_by_account.sql"),
+    migration!(50, "0050_object_tilts.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -277,6 +278,46 @@ mod tests {
                 .is_err(),
             "a switch is 0 or 1"
         );
+    }
+
+    /// Version 50 turns the objects players placed by the building tool's count, and no other.
+    #[test]
+    fn old_objects_face_as_placed() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for migration in MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version <= 49)
+        {
+            conn.execute_batch(migration.sql).unwrap();
+            conn.pragma_update(None, "user_version", migration.version)
+                .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO worlds (name, kind, created_at) VALUES ('hub', 'hub', '2026-10-21T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        for (x, item) in [(0, Some("placeable/zq")), (4, None)] {
+            for turns in 0..4 {
+                conn.execute(
+                    "INSERT INTO placed_objects (world_id, path, x, y, z, rotation, created_at, item)
+                     VALUES (1, 'placeable/zq', ?1, 0, 0, ?2, '2026-10-21T00:00:00Z', ?3)",
+                    rusqlite::params![x + turns, turns, item],
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(run(&mut conn).unwrap(), latest_version());
+        let turned: Vec<(u8, u8)> = conn
+            .prepare("SELECT rotation, tilt FROM placed_objects ORDER BY x")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let rotations: Vec<u8> = turned.iter().map(|&(rotation, _)| rotation).collect();
+        assert_eq!(rotations, [2, 1, 0, 3, 0, 1, 2, 3]);
+        assert!(turned.iter().all(|&(_, tilt)| tilt == 0));
     }
 
     #[test]

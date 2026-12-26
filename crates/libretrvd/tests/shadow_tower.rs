@@ -99,6 +99,7 @@ fn tower(rooms: usize) -> Arc<Tower> {
         pos,
         prefab: prefab.clone(),
         turns: 0,
+        tilt: 0,
     });
     let path = PathBuf::from("room.blueprint");
     let floor = (0..9).flat_map(|x| (0..9).map(move |z| [x, 0, z]));
@@ -361,6 +362,7 @@ async fn station_opens_floor_for_flux() {
                 rotation: 0,
                 owner: None,
                 item: None,
+                tilt: 0,
             };
             store.objects().place(lobby, &open).unwrap();
         }

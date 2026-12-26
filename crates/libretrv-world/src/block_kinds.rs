@@ -422,6 +422,14 @@ pub fn supported(kind: u16, below: u16, below_y: i32) -> bool {
     (REPLACEABLE.contains(&kind) || liquid(kind)) && below_y > 0 && collides(below)
 }
 
+/// Whether the building tool places over a cell of `kind`: air, a liquid or another replaceable
+/// kind (`FUN_1408cd210`), but a fishing pool, which the client places over only once it is fished
+/// out.
+#[must_use]
+pub fn placed_over(kind: u16) -> bool {
+    kind != crate::fishing::FISHING_POOL && (REPLACEABLE.contains(&kind) || liquid(kind))
+}
+
 /// The kinds that stop a player and not a bullet: their type flags 0x837 lack the bullets' bit 6.
 const PLAYERS_ONLY: [u16; 4] = [109, 120, 121, 122];
 

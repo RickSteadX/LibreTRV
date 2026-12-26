@@ -240,6 +240,7 @@ fn block_place_and_break_signals() {
             value: 0x1638,
         },
         places: None,
+        record: Vec::new(),
     };
     let items = PlaceableItems {
         items: vec![primal],

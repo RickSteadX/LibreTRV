@@ -4182,6 +4182,7 @@ mod tests {
                     pos: [2, 1, 1],
                     prefab: "npc/zq_merchant".into(),
                     turns: 0,
+                    tilt: 0,
                 }],
                 ..PieceCells::default()
             },

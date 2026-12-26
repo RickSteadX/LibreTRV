@@ -338,11 +338,20 @@ impl<'a> Blocks<'a> {
     }
 
     /// The world's own cell at `pos` under its flowed cells, in the open variant when `open`: a
-    /// player's object's where one stands, else a standing cornerstone's in its column.
+    /// placed object's where one stands, lit as what it covers, else [`Blocks::ground_cell`]. The
+    /// official server's station cells in the open hold the air's light.
     pub(crate) fn base_cell(&self, pos: BlockPos, open: bool) -> Option<Cell> {
-        if let Some(&cell) = self.anchors.get(&pos) {
-            return Some(cell);
-        }
+        let ground = self.ground_cell(pos, open);
+        let Some(&cell) = self.anchors.get(&pos) else {
+            return ground;
+        };
+        let light = ground.map_or(cell.light, |ground| ground.light);
+        Some(Cell { light, ..cell })
+    }
+
+    /// The cell at `pos` under a placed object: a standing cornerstone's in its column, else the
+    /// world's.
+    fn ground_cell(&self, pos: BlockPos, open: bool) -> Option<Cell> {
         if let Some(shown) = self.plots.shown_at(pos) {
             return shown.cell(self.catalog);
         }

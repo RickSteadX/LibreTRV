@@ -219,7 +219,7 @@ pub use gems::{
 };
 pub use items::{
     ANCHOR_TYPES, PLACEABLE_PREFABS, PLACEMENT_COMPONENT, PlaceableItem, PlaceableItems,
-    PlacementMaterial, load_placeable_items, placement, placement_material,
+    PlacementMaterial, load_placeable_items, placement, placement_material, placement_record,
 };
 pub use keys::{
     CHANNEL, Clip, CreatureKeys, IDLE_STATE, INTERRUPTIBLE, KeyTimes, LEAP_EVENTS, MOVE_STATE,

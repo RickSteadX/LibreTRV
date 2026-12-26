@@ -885,6 +885,7 @@ fn place_object(item: &'static str, pos: [i32; 3], orientation: i64) -> BuildReq
         pos,
         item: bytes::Bytes::from_static(item.as_bytes()),
         orientation,
+        tilt: 0,
     }
 }
 

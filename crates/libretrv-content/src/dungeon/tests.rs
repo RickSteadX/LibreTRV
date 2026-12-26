@@ -152,6 +152,7 @@ fn special_blocks_become_joints() {
         pos: [1, 0, 0],
         prefab: "open".into(),
         turns: 1,
+        tilt: 0,
     };
     assert_eq!((cells.cells, cells.objects), (Vec::new(), vec![open]));
     let no_plug = blueprint::decode(&v3(&[([0, 0, 0], 21, [1, 2, 3, 0])])).unwrap();

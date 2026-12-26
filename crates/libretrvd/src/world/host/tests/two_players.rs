@@ -171,6 +171,7 @@ fn matchmaker_pairs_two_players() {
                 value: 0,
             },
             places: Some(SPAWN.into()),
+            record: Vec::new(),
         }],
     };
     content.objects = libretrv_world::ObjectCatalog::from_items(&items, &content.blocks, |_| true);

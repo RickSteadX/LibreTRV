@@ -2368,55 +2368,56 @@ impl Actions {
     fn build_rpc(&mut self, rpc: &[u8], counter: Option<i64>, payload: &[u8]) -> Option<Answer> {
         let name = std::str::from_utf8(rpc).ok()?;
         let held = self.held(counter);
-        let request = match name {
-            net_event::SET_PLACEMENT => match held {
-                Some(Held::Block(item)) => {
-                    build::placement_line(payload).map(|(pos, to, rotation, value)| {
-                        BuildRequest::Place {
-                            pos,
-                            item: item.clone(),
-                            to: (to != pos).then_some(to),
-                            tool: build::tool_bits(rotation, value),
-                        }
-                    })
-                }
-                Some(Held::Object(item)) => {
-                    build::placement(payload).map(|(pos, orientation)| BuildRequest::PlaceObject {
-                        pos,
-                        item: item.clone(),
-                        orientation,
-                    })
-                }
-                Some(Held::Framework { item, name }) => {
-                    build::framework_placement(payload).map(|(pos, rotation)| {
-                        BuildRequest::Framework {
+        let request =
+            match name {
+                net_event::SET_PLACEMENT => match held {
+                    Some(Held::Block(item)) => {
+                        build::placement_line(payload).map(|(pos, to, rotation, value)| {
+                            BuildRequest::Place {
+                                pos,
+                                item: item.clone(),
+                                to: (to != pos).then_some(to),
+                                tool: build::tool_bits(rotation, value),
+                            }
+                        })
+                    }
+                    Some(Held::Object(item)) => {
+                        build::placement_line(payload).map(|(pos, _, tilt, orientation)| {
+                            BuildRequest::PlaceObject {
+                                pos,
+                                item: item.clone(),
+                                orientation,
+                                tilt,
+                            }
+                        })
+                    }
+                    Some(Held::Framework { item, name }) => build::framework_placement(payload)
+                        .map(|(pos, rotation)| BuildRequest::Framework {
                             pos,
                             item: item.clone(),
                             rotation,
                             name: name.clone(),
                             blueprint: None,
-                        }
-                    })
-                }
-                _ => None,
-            },
-            net_event::DAMAGE_BLOCKS => match held {
-                Some(Held::BlockTool | Held::Engine { .. } | Held::Picked) => {
-                    build::damaged_blocks(payload)
-                        .map(|positions| BuildRequest::Damage { positions })
-                }
-                _ => None,
-            },
-            net_event::CONFIRM_BLOCK_DESTRUCTION => match held {
-                Some(Held::BlockTool | Held::Engine { .. } | Held::Picked) => {
-                    build::target_block(payload).map(|pos| BuildRequest::Destroy { pos })
-                }
-                _ => None,
-            },
-            // trvd keeps no target, so neither the aim nor its drop changes anything.
-            net_event::SET_TARGET | net_event::CLEAR_TARGET => return Some(Answer::default()),
-            _ => return None,
-        };
+                        }),
+                    _ => None,
+                },
+                net_event::DAMAGE_BLOCKS => match held {
+                    Some(Held::BlockTool | Held::Engine { .. } | Held::Picked) => {
+                        build::damaged_blocks(payload)
+                            .map(|positions| BuildRequest::Damage { positions })
+                    }
+                    _ => None,
+                },
+                net_event::CONFIRM_BLOCK_DESTRUCTION => match held {
+                    Some(Held::BlockTool | Held::Engine { .. } | Held::Picked) => {
+                        build::target_block(payload).map(|pos| BuildRequest::Destroy { pos })
+                    }
+                    _ => None,
+                },
+                // trvd keeps no target, so neither the aim nor its drop changes anything.
+                net_event::SET_TARGET | net_event::CLEAR_TARGET => return Some(Answer::default()),
+                _ => return None,
+            };
         let Some(request) = request else {
             self.rpc_outcome = Some(Outcome::Dropped("no_interaction"));
             debug!(
@@ -4471,6 +4472,7 @@ rings:
                 pos: [71, 91, -12],
                 item: Bytes::from_static(STATION_ITEM.as_bytes()),
                 orientation: 1,
+                tilt: 0,
             }]
         );
 

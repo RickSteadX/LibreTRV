@@ -419,6 +419,7 @@ fn pads_with(
         pos,
         prefab: prefab.to_owned(),
         turns: 0,
+        tilt: 0,
     });
     let mut pieces = libretrv_world::dungeons::MemoryPieces::new();
     let joint = |number, pos| Joint {
@@ -885,6 +886,7 @@ fn sealed_pads() -> Pads {
         pos: SEALED_PORTAL,
         prefab: data.next.open.clone(),
         turns: 0,
+        tilt: 0,
     }];
     let mut pieces = libretrv_world::dungeons::MemoryPieces::new();
     let piece = PieceCells {

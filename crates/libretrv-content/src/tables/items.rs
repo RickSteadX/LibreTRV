@@ -1,7 +1,7 @@
 //! Placeable items and their placement material: component 0x64 of the item prefabs under
 //! `prefabs/placeable/`.
 
-use crate::binfab::{self, Value};
+use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
 
 /// Where placeable item prefabs live.
@@ -54,6 +54,10 @@ pub struct PlaceableItem {
     /// file spells it: for an anchor item the placed object's prefab. `None` when
     /// field 2 names none, as for every block.
     pub places: Option<String>,
+    /// The material's field 2 whole: what the block entity of its cell carries
+    /// ([`placement_record`]).
+    #[serde(skip)]
+    pub record: Vec<u8>,
 }
 
 impl PlaceableItem {
@@ -101,12 +105,35 @@ impl PlaceableItems {
 /// places nothing. Absent fields of the object read as 0.
 #[must_use]
 pub fn placement_material(prefab: &[u8]) -> Option<PlacementMaterial> {
-    placement(prefab).map(|(material, _)| material)
+    placement(prefab).map(|(material, ..)| material)
 }
 
-/// [`placement_material`] and the prefab its field 2 names ([`PlaceableItem::places`]).
+/// The field 2 of a placement's `material`, every section with its END: the body of its cell's
+/// block entity. A record of two sections pushes its second into the material's own fields, whose
+/// numbers rise past 2 there. Empty when the material has none.
 #[must_use]
-pub fn placement(prefab: &[u8]) -> Option<(PlacementMaterial, Option<String>)> {
+pub fn placement_record(material: &Object<'_>) -> Vec<u8> {
+    let mut record = Vec::new();
+    let Some(at) = material.fields.iter().position(|field| field.number == 2) else {
+        return record;
+    };
+    if let Some(first) = material.fields[at].value.as_object() {
+        binfab::encode_object(first, &mut record);
+    }
+    let rest = &material.fields[at + 1..];
+    if rest.first().is_some_and(|field| field.number <= 2) {
+        let second = Object {
+            fields: rest.to_vec(),
+        };
+        binfab::encode_object(&second, &mut record);
+    }
+    record
+}
+
+/// [`placement_material`], the prefab its field 2 names ([`PlaceableItem::places`]) and that
+/// field's record ([`PlaceableItem::record`]).
+#[must_use]
+pub fn placement(prefab: &[u8]) -> Option<(PlacementMaterial, Option<String>, Vec<u8>)> {
     let entity = binfab::parse_entity(prefab).ok()?;
     let body = entity.component(PLACEMENT_COMPONENT)?;
     let doc = binfab::parse_sections(body);
@@ -132,6 +159,7 @@ pub fn placement(prefab: &[u8]) -> Option<(PlacementMaterial, Option<String>)> {
             value: field(1),
         },
         places,
+        placement_record(material),
     ))
 }
 
@@ -148,11 +176,12 @@ pub fn load_placeable_items(install: &Install) -> Result<PlaceableItems, Error> 
             continue;
         };
         let data = install.read_entry(entry)?;
-        if let Some((material, places)) = placement(&data) {
+        if let Some((material, places, record)) = placement(&data) {
             items.push(PlaceableItem {
                 path: path.to_owned(),
                 material,
                 places,
+                record,
             });
         }
     }
@@ -231,24 +260,28 @@ mod tests {
     fn anchor_material_names_placed_object() {
         // A decoration: field 6 names the item itself.
         let deco = b"\x68\x11placeable/deco/xy";
-        let (material, places) = placement(&prefab_placing(Some((8, 0, None)), deco)).unwrap();
+        let (material, places, record) =
+            placement(&prefab_placing(Some((8, 0, None)), deco)).unwrap();
         assert!(material.is_anchor());
         assert_eq!(places.as_deref(), Some("placeable/deco/xy"));
+        assert_eq!(record, [&deco[..], &[0x1E]].concat());
         // A crafting station: field 0 a world entity, field 1 a NaN f64, field 2 empty.
         let mut station = b"\x08\x11forge_interactive".to_vec();
         station.push(0x16);
         station.extend(f64::NAN.to_le_bytes());
         station.extend([0x28, 0x00]);
-        let (material, places) = placement(&prefab_placing(Some((10, 0, None)), &station)).unwrap();
+        let (material, places, _) =
+            placement(&prefab_placing(Some((10, 0, None)), &station)).unwrap();
         assert_eq!(material.block_type, 5);
         assert_eq!(places.as_deref(), Some("forge_interactive"));
         // A block names nothing, and an item without one is spawned from its own path.
-        let (_, places) = placement(&prefab(Some((48, 11376, Some(0))))).unwrap();
+        let (_, places, _) = placement(&prefab(Some((48, 11376, Some(0))))).unwrap();
         assert_eq!(places, None);
         let item = |places: Option<&str>| PlaceableItem {
             path: "placeable/deco/xy".into(),
             material,
             places: places.map(str::to_owned),
+            record: Vec::new(),
         };
         assert_eq!(item(None).spawn_path(), "placeable/deco/xy");
         assert_eq!(
@@ -274,6 +307,7 @@ mod tests {
                 value: 1,
             },
             places: None,
+            record: Vec::new(),
         };
         let items = PlaceableItems {
             items: vec![

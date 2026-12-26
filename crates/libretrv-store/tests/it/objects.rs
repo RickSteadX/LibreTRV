@@ -14,6 +14,7 @@ fn object(path: &str, pos: [i32; 3], rotation: u8, owner: Option<AccountId>) -> 
         rotation,
         owner,
         item: None,
+        tilt: 0,
     }
 }
 
@@ -227,7 +228,7 @@ fn objects_survive_a_reopen() {
             .unwrap();
     }
     let mut store = libretrv_store::Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 49);
+    assert_eq!(store.schema_version().unwrap(), 50);
     assert_eq!(store.objects().list(hub).unwrap(), [placed]);
 }
 

@@ -820,6 +820,7 @@ fn drop_content() -> Arc<WorldContent> {
             path: primal.item().into(),
             material: colour(value),
             places: None,
+            record: Vec::new(),
         });
     let blocks = BlockCatalog::from_keys([BlockKey::with_material(BLUE_ITEM, colour(0x1638))])
         .unwrap()

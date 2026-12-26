@@ -455,6 +455,7 @@ pub(crate) fn upkeep_view(
         path: upkeep.to_owned(),
         cell,
         rotation: ((6 - tending.facing % 4) % 4) as u8,
+        tilt: 0,
         owner: Some(owner),
         entity: Some(entity),
     }

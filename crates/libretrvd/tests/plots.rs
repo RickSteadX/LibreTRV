@@ -944,6 +944,7 @@ fn hut_file(unknown: bool) -> String {
             cell: [6, 50, 6],
             turn: 1,
             item: None,
+            tilt: 0,
         }],
     };
     let mut written = Vec::new();

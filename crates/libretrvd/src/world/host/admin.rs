@@ -1603,6 +1603,7 @@ impl WorldHost {
             path: spawn,
             cell: BlockPos::new(x, y, z),
             rotation,
+            tilt: 0,
         };
         let note = format!("{} at {x}, {y}, {z}", spec.path);
         let placed = self

@@ -191,11 +191,13 @@ pub(crate) fn plan_stamp(
             i64::from(origin[2]) + z,
         )
         .ok_or(PlanError::OutOfRange)?;
-        let own = anchors.get(&entity.pos).map_or(0, |w| (w >> 3) & 3);
+        let w = anchors.get(&entity.pos).copied().unwrap_or(0);
+        let own = (w >> 3) & 3;
         plan.objects.push(ObjectSpec {
             path: path.to_owned(),
             cell,
             rotation: (blueprint::anchor_object_turns(own) + rotation.object_turns()) % 4,
+            tilt: w & 7,
         });
     }
     Ok(plan)
@@ -364,14 +366,13 @@ impl PartialEq for Loaded {
 
 impl Eq for Loaded {}
 
-/// The stamp turn of a framework placed with `SetPlacement`'s `rotation`: the inverse of
-/// [`QuarterTurn::object_turns`] of its quarter turns, so that it turns as an object placed with
-/// the same int does.
+/// The stamp turn of a framework placed with `SetPlacement`'s `rotation`, as the client draws its
+/// preview: +90 degrees a quarter (`FUN_140133910` with the turns of `FUN_1409187a0`).
 pub(crate) fn framework_turn(rotation: i64) -> QuarterTurn {
     match super::build::quarter_turns(rotation) {
-        1 => QuarterTurn::R270,
+        1 => QuarterTurn::R90,
         2 => QuarterTurn::R180,
-        3 => QuarterTurn::R90,
+        3 => QuarterTurn::R270,
         _ => QuarterTurn::R0,
     }
 }
@@ -666,6 +667,7 @@ mod tests {
             path: path.to_owned(),
             cell: BlockPos::new(cell[0], cell[1], cell[2]),
             rotation,
+            tilt: 0,
         };
         let plan = plan_stamp(&shape, [100, 85, 200], QuarterTurn::R0, &catalog()).unwrap();
         assert_eq!((plan.entities, plan.skipped), (3, 2));

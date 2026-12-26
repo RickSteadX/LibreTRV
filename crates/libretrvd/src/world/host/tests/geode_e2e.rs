@@ -63,6 +63,7 @@ fn content() -> Option<Arc<WorldContent>> {
                 value: 11,
             },
             places: None,
+            record: Vec::new(),
         };
         let items = PlaceableItems { items: vec![ore] };
         content.blocks = content.blocks.clone().with_items(&items).unwrap();

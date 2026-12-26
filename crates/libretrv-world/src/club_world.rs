@@ -563,6 +563,7 @@ impl ClubTemplate {
             path: path.to_owned(),
             cell: BlockPos::new(x + at[0], floor + at[1], z + at[2]),
             rotation: turns,
+            tilt: 0,
         };
         if self.ground() == Ground::Flat {
             return (TEMPLATE_1_VAULT_OBJECTS.iter())

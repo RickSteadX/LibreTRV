@@ -84,15 +84,24 @@ pub struct Fixture {
     pub cell: [u32; 3],
     /// Its quarter turns in the lot's frame.
     pub turn: u8,
+    /// How it hangs ([`crate::ObjectView::tilt`]).
+    #[serde(default, skip_serializing_if = "is_floor")]
+    pub tilt: u8,
     /// The held item it was placed from, which its owner gets back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
 }
 
+/// Whether a fixture's tilt is a floor's, which a save leaves out.
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature
+fn is_floor(tilt: &u8) -> bool {
+    *tilt == 0
+}
+
 impl Fixture {
     /// Whether it fits a lot: a valid object ([`check_object`]) on a cell inside [`LOT_DIMS`].
     pub(crate) fn fits(&self) -> bool {
-        check_object(&self.path, self.turn).is_ok()
+        check_object(&self.path, self.turn, self.tilt).is_ok()
             && (0..3).all(|axis| self.cell[axis] < LOT_DIMS[axis])
     }
 }
@@ -744,6 +753,7 @@ impl PlacedCornerstone {
                 path: fixture.path.clone(),
                 cell: self.lot.world_of(fixture.cell)?,
                 rotation: (fixture.turn + OBJECT_ROTATIONS - self.lot.facing) % OBJECT_ROTATIONS,
+                tilt: fixture.tilt,
                 owner: Some(self.owner),
                 entity: Some(EntityId(id.0.unsigned_abs())),
             })
@@ -768,6 +778,7 @@ impl PlacedCornerstone {
             path: spec.path.clone(),
             cell,
             turn: self.lot.local_turn(spec.rotation),
+            tilt: spec.tilt,
             item,
         };
         self.voxels
@@ -781,6 +792,7 @@ impl PlacedCornerstone {
             path: spec.path,
             cell: spec.cell,
             rotation: spec.rotation,
+            tilt: spec.tilt,
             owner: Some(self.owner),
             entity: Some(entity),
         })

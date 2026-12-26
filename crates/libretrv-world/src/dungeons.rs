@@ -1594,6 +1594,7 @@ impl PlacedDungeon {
                     // Its facing in the piece, turned with it: a piece's quarter turn is a
                     // stamp's (`turn`), an object's the other way.
                     rotation: (anchor_object_turns(object.turns) + inverse(placed.turns)) & 3,
+                    tilt: object.tilt,
                 });
             }
         }

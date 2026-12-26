@@ -50,6 +50,7 @@ fn seed_plant_return_and_keep() {
         pos,
         item,
         orientation,
+        tilt: 0,
     };
     build(&mut f, station);
 
@@ -132,6 +133,7 @@ fn sprout_grows_under_roof() {
         path,
         material,
         places,
+        record: Vec::new(),
     }];
     let mut f = garden_fixture(plants, &PlaceableItems { items }, [96, 64]);
     let start = 1_793_793_600_000;

@@ -1220,12 +1220,13 @@ fn store_initial_objects(
     let mut cells = HashSet::new();
     let kept: Vec<NewObject> = objects
         .iter()
-        .filter(|spec| crate::objects::check_object(&spec.path, spec.rotation).is_ok())
+        .filter(|spec| crate::objects::check_object(&spec.path, spec.rotation, spec.tilt).is_ok())
         .filter(|spec| cells.insert(spec.cell))
         .map(|spec| NewObject {
             path: spec.path.clone(),
             pos: spec.cell.to_array(),
             rotation: spec.rotation,
+            tilt: spec.tilt,
             owner: None,
             item: None,
         })
@@ -1252,7 +1253,7 @@ fn restore_initial_objects(
     let mut cells = HashSet::new();
     let kept = objects
         .iter()
-        .filter(|spec| crate::objects::check_object(&spec.path, spec.rotation).is_ok())
+        .filter(|spec| crate::objects::check_object(&spec.path, spec.rotation, spec.tilt).is_ok())
         .filter(|spec| cells.insert(spec.cell));
     let (mut back, mut gone) = (Vec::new(), HashSet::new());
     for spec in kept {
@@ -1260,8 +1261,8 @@ fn restore_initial_objects(
             .iter()
             .find(|object| object.pos == spec.cell.to_array());
         if let Some(object) = held.filter(|o| o.path.eq_ignore_ascii_case(&spec.path)) {
-            if object.rotation != spec.rotation {
-                store.objects().turn(object.id, spec.rotation)?;
+            if (object.rotation, object.tilt) != (spec.rotation, spec.tilt) {
+                store.objects().turn(object.id, spec.rotation, spec.tilt)?;
             }
             continue;
         }
@@ -1315,6 +1316,7 @@ fn swap(
         rotation,
         owner: None,
         item: None,
+        tilt: 0,
     };
     match store.objects().place(world, &new) {
         Ok(placed) => events.extend(instance.add_object(ObjectView::from(placed)).1),
@@ -3906,22 +3908,24 @@ impl Registry {
         cell: BlockPos,
         rotation: u8,
     ) -> Result<ObjectPlacement, WorldError> {
-        self.put_object(store, session, path, cell, rotation, None)
+        self.put_object(store, session, path, cell, (rotation, 0), None)
     }
 
     /// Places the object that a player's held item `object` places (trvd: `SetPlacement`), as
-    /// [`Registry::place_object`] does, and takes one of the item from the player's build bag.
+    /// [`Registry::place_object`] does, hung by its tilt ([`crate::ObjectView::tilt`]), and takes
+    /// one of the item from the player's build bag.
     pub fn place_held_object(
         &mut self,
         store: &mut Store,
         session: SessionId,
         object: &ObjectItem,
         cell: BlockPos,
-        rotation: u8,
+        (rotation, tilt): (u8, u8),
     ) -> Result<ObjectPlacement, WorldError> {
         let at = self.held_slot(session, cell, &object.item)?;
         let item = Some(object.item.as_str());
-        let mut placement = self.put_object(store, session, &object.spawn, cell, rotation, item)?;
+        let mut placement =
+            self.put_object(store, session, &object.spawn, cell, (rotation, tilt), item)?;
         let spent = self.spend(session, at);
         placement.events.extend(spent);
         Ok(placement)
@@ -3934,7 +3938,7 @@ impl Registry {
         session: SessionId,
         path: &str,
         cell: BlockPos,
-        rotation: u8,
+        (rotation, tilt): (u8, u8),
         item: Option<&str>,
     ) -> Result<ObjectPlacement, WorldError> {
         let (world, account) = self.account_in(session)?;
@@ -3946,6 +3950,7 @@ impl Registry {
             path: path.to_owned(),
             cell,
             rotation,
+            tilt,
         };
         let target = instance
             .check_object_site(Some(account), &spec, &HashSet::new())
@@ -3963,6 +3968,7 @@ impl Registry {
                 path: spec.path,
                 pos: cell.to_array(),
                 rotation,
+                tilt,
                 owner: Some(account),
                 item: item.map(str::to_owned),
             },
@@ -4853,7 +4859,8 @@ impl Registry {
         let mut events = Vec::new();
         for (&world, instance) in &mut self.instances {
             for spec in instance.take_standing() {
-                let valid = crate::objects::check_object(&spec.path, spec.rotation).is_ok();
+                let valid =
+                    crate::objects::check_object(&spec.path, spec.rotation, spec.tilt).is_ok();
                 if !valid || instance.object_at(spec.cell).is_some() {
                     continue;
                 }
@@ -4863,6 +4870,7 @@ impl Registry {
                     rotation: spec.rotation,
                     owner: None,
                     item: None,
+                    tilt: spec.tilt,
                 };
                 match store.objects().place(world, &new) {
                     Ok(placed) => events.extend(instance.add_object(ObjectView::from(placed)).1),
@@ -4885,7 +4893,7 @@ impl Registry {
         let Some(instance) = self.instances.get_mut(&world) else {
             return Vec::new();
         };
-        let valid = crate::objects::check_object(&spec.path, spec.rotation).is_ok();
+        let valid = crate::objects::check_object(&spec.path, spec.rotation, spec.tilt).is_ok();
         if !valid || instance.object_at(spec.cell).is_some() {
             return Vec::new();
         }
@@ -4895,6 +4903,7 @@ impl Registry {
             rotation: spec.rotation,
             owner: None,
             item: None,
+            tilt: spec.tilt,
         };
         match store.objects().place(world, &new) {
             Ok(placed) => instance.add_object(ObjectView::from(placed)).1,
@@ -6885,6 +6894,7 @@ impl Registry {
                     path: spec.path.clone(),
                     pos: spec.cell.to_array(),
                     rotation: spec.rotation,
+                    tilt: spec.tilt,
                     owner,
                     item: None,
                 });

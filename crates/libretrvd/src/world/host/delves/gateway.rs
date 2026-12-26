@@ -128,14 +128,14 @@ impl WorldHost {
         link.kinds.get(item).cloned()
     }
 
-    /// Places the gateway `object` at `cell`, `rotation`, for `session`'s player;
+    /// Places the gateway `object` at `cell`, `turned`, for `session`'s player;
     /// `false`, and nothing done, when its item is none.
     pub(in crate::world::host) fn place_gateway(
         &mut self,
         store: &mut Store,
         world: WorldId,
         session: SessionId,
-        (object, cell, rotation): (&ObjectItem, BlockPos, u8),
+        (object, cell, turned): (&ObjectItem, BlockPos, (u8, u8)),
     ) -> bool {
         let Some(kind) = self.gateway_kind(&object.item) else {
             return false;
@@ -183,7 +183,7 @@ impl WorldHost {
         }
         let placed = self
             .registry
-            .place_held_object(store, session, object, cell, rotation);
+            .place_held_object(store, session, object, cell, turned);
         let placement = match placed {
             Ok(placement) => placement,
             Err(error) => {

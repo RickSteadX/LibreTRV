@@ -313,6 +313,8 @@ pub struct PieceObject {
     pub prefab: String,
     /// Its anchor's quarter-turn bits, as the blueprint holds them.
     pub turns: u8,
+    /// Its anchor's tilt, the three bits under them.
+    pub tilt: u8,
 }
 
 /// A switchable portal's anchor, which a piece leaves out and keeps aside: its cell, colour and
@@ -416,7 +418,7 @@ pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
             PLUG | SOCKET | TAG | TAG_OTHER => {}
             CARVE => out.carves.push(voxel.pos),
             kind if record.is_some() && LEFT_OUT_ANCHORS.contains(&kind) => {
-                turns.insert(voxel.pos, (voxel.flags >> 3) & 3);
+                turns.insert(voxel.pos, voxel.flags);
                 if kind == STANDING_ANCHOR {
                     standing.insert(voxel.pos);
                 }
@@ -442,10 +444,12 @@ pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
         .filter_map(|entity| {
             let [x, y, z] = entity.pos;
             let over = i32::from(standing.contains(&entity.pos));
+            let flags = turns.get(&entity.pos).copied().unwrap_or(0);
             Some(PieceObject {
                 pos: [x, y + over, z],
                 prefab: entity.prefab_path()?.to_owned(),
-                turns: turns.get(&entity.pos).copied().unwrap_or(0),
+                turns: (flags >> 3) & 3,
+                tilt: flags & 7,
             })
         })
         .collect();

@@ -18,6 +18,7 @@ fn sky_kits() -> Kits {
         pos: [2, 1, 6],
         prefab: "placeable/quest/zq_chassis_interactive".into(),
         turns: 0,
+        tilt: 0,
     });
     let mut shape = kit.pieces[0].shape.as_ref().clone();
     let prism = |pos, turns| Joint {

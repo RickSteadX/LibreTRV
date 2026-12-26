@@ -167,6 +167,7 @@ fn placing_uses_build_bag() {
             value: 0x1638,
         },
         places: None,
+        record: Vec::new(),
     };
     let items = PlaceableItems {
         items: vec![primal],
@@ -284,6 +285,7 @@ fn hub_portal_leads_to_hub() {
                 value: 0,
             },
             places: Some(SPAWN.into()),
+            record: Vec::new(),
         }],
     };
     content.objects = libretrv_world::ObjectCatalog::from_items(&items, &content.blocks, |_| true);
@@ -402,13 +404,13 @@ fn objects_outlive_restart() {
         f.host.pickup(&mut f.store, bob),
         Err(PickupRefusal::NotInWorld)
     ));
-    // Entering, Bob is shown the plant after the players present: unturned, from its item.
+    // Entering, Bob is shown the plant after the players present: as its placer turned it, from its item.
     let (mut to_bob, direct) = f.join(2, bob, 42);
     let (spawns, _) = objects_in(&direct);
     assert_eq!(spawns.len(), 1);
     assert_eq!(spawns[0].asset_path.as_deref(), Some(PLANT_ITEM));
     assert_eq!(spawns[0].position, Some([105.5, 85.0, 64.5]));
-    assert_eq!(spawns[0].yaw, None);
+    assert_eq!(spawns[0].yaw, Some(std::f32::consts::PI));
     let plant_id = 500_000 + f.starters();
     assert_eq!(
         spawns[0].entity, plant_id,
@@ -589,4 +591,119 @@ fn stamp_entities_become_objects() {
             "world.remove_objects"
         ]
     );
+}
+
+/// The facing of an object is what its placer saw: the client turns it 180 degrees and 90 more a
+/// quarter turn.
+#[test]
+fn placed_object_faces_its_preview() {
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    f.step(1, [40.0, 0.0, 0.0]);
+    for turns in 0..4_u8 {
+        drain(&mut to_alice);
+        let cell = [103 + i32::from(turns), 85, 64];
+        let request = place_object(STATION_ITEM, cell, i64::from(turns));
+        (f.host).build(&mut f.store, SessionId(1), request, Instant::now());
+        let (spawns, _) = objects_in(&drain(&mut to_alice));
+        let yaw = spawns[0].yaw.unwrap_or(0.0).to_degrees();
+        let seen = (180.0 + 90.0 * f32::from(turns)).rem_euclid(360.0);
+        assert!(
+            (yaw.rem_euclid(360.0) - seen).abs() < 1e-3,
+            "{turns}: {yaw}"
+        );
+    }
+}
+
+/// A decoration is its cell and its item's record alone, no entity: hung on a wall over water, it
+/// shows so to the others, and its owner's break gives the water back.
+#[test]
+fn decoration_stands_as_its_cell() {
+    use libretrv_content::tables::{
+        ItemCatalog, ItemDef, PlaceableItem, PlaceableItems, PlacementMaterial,
+    };
+    use libretrv_world::ItemStack;
+
+    const BANNER: &str = "placeable/deco/zq_banner";
+    const WATER: &str = "placeable/block/gameplay/water";
+    let material = |block_type| PlacementMaterial {
+        block_type,
+        flags: 0,
+        value: 0,
+    };
+    // Field 6 names what the client draws: the banner itself.
+    let names = |path: &str| [&[0x68, path.len() as u8], path.as_bytes(), &[0x1E]].concat();
+    let banner = PlaceableItem {
+        path: BANNER.into(),
+        material: material(4),
+        places: Some(BANNER.into()),
+        record: names(BANNER),
+    };
+    let water = PlaceableItem {
+        path: WATER.into(),
+        material: material(19),
+        places: None,
+        record: vec![0x1E],
+    };
+    let mut content = Arc::unwrap_or_clone(tables::placeholder());
+    let items = PlaceableItems {
+        items: vec![water, banner],
+    };
+    content.blocks = content.blocks.clone().with_items(&items).unwrap();
+    content.objects = libretrv_world::ObjectCatalog::from_items(&items, &content.blocks, |_| true);
+    let water = content.blocks.item_block(WATER).unwrap();
+    let mut defs = content.items.items.clone();
+    defs.push(ItemDef {
+        category: "Decoration".into(),
+        stackable: true,
+        ..ItemDef::new(BANNER)
+    });
+    content.items = ItemCatalog::from_items(defs).into();
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    f.step(1, [40.0, 0.0, 0.0]);
+    let one = [ItemStack::new(BANNER, 1)];
+    (f.host)
+        .grant_items(&mut f.store, Actor::server(), "test", alice, &one, "test")
+        .unwrap();
+    let (cell, now) = ([105, 85, 66], Instant::now());
+    let wet = [libretrv_world::BlockChange {
+        pos: build::block_pos(cell),
+        block: Block::Palette(water),
+    }];
+    (f.host.registry)
+        .admin_stamp(&mut f.store, Actor::server(), f.hub, &wet, None)
+        .unwrap();
+    changed(&mut f, 1);
+    drain(&mut to_bob);
+    drain(f.maps.get_mut(&2).unwrap());
+
+    let mut request = place_object(BANNER, cell, 3);
+    if let BuildRequest::PlaceObject { tilt, .. } = &mut request {
+        *tilt = 1;
+    }
+    f.host.build(&mut f.store, SessionId(1), request, now);
+    let told = drain(f.maps.get_mut(&2).unwrap());
+    let change = wire::MapdataBlockChange::from_raw(&told[0]).unwrap();
+    let bodies = change.overrides.unknown_4.unwrap();
+    let [libretrv_codec::RawValue::Struct(body)] = &bodies[..] else {
+        panic!("one block entity: {bodies:?}");
+    };
+    let body = wire::Exe0e356d17::from_raw(body).unwrap().unknown_1;
+    assert_eq!(body.unwrap().expose()[..], names(BANNER)[..]);
+    let cells = reading::parse_block_change(&told[0]).unwrap().1;
+    assert_eq!((cells[0].kind, cells[0].data), (4, 3 << 27 | 1 << 24));
+    assert_eq!(cells[0].light, 0, "lit as the water it covers");
+    assert!(objects_in(&drain(&mut to_bob)).0.is_empty(), "no entity");
+
+    let destroy = BuildRequest::Destroy { pos: cell };
+    f.host.build(&mut f.store, SessionId(1), destroy, now);
+    let back = changed(&mut f, 2);
+    assert_eq!((back.len(), back[0].1.kind), (1, 19));
+    // A block goes over water too.
+    f.host.build(&mut f.store, SessionId(1), place(cell), now);
+    assert_ne!(changed(&mut f, 2)[0].1.kind, 19);
 }

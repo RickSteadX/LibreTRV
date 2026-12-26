@@ -45,6 +45,7 @@ fn spec(path: &str, cell: BlockPos, rotation: u8) -> ObjectSpec {
         path: path.into(),
         cell,
         rotation,
+        tilt: 0,
     }
 }
 
@@ -76,6 +77,7 @@ fn placed_object_occupies_cell() {
         rotation: 1,
         owner: Some(alice),
         entity: Some(EntityId(bob_entity.0 + 1)),
+        tilt: 0,
     };
     assert_eq!(placed.object, expected);
     assert_eq!(recipients(&placed.events), [1, 2].into());
@@ -417,6 +419,7 @@ fn reset_restores_initial_objects() {
             path: path.to_owned(),
             cell: spot(40, 40),
             rotation: 0,
+            tilt: 0,
         };
         setup.initial_objects = vec![object(STATION), object(DECO)];
         Ok(setup)
@@ -463,6 +466,7 @@ fn initial_object_turns_with_column() {
                 path,
                 cell,
                 rotation,
+                tilt: 0,
             }];
             Ok(setup)
         });

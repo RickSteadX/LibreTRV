@@ -954,6 +954,7 @@ impl WorldHost {
                 path: giver.prefab.clone(),
                 cell: self.on_ground(hub, giver.at),
                 rotation: 0,
+                tilt: 0,
             };
             events.extend(self.registry.stand_object(store, hub, &spec));
         }

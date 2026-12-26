@@ -2,10 +2,15 @@
 //! rather than blocks.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use libretrv_content::binfab;
+use libretrv_content::blueprint::anchor_object_turns;
 use libretrv_content::kiwi::Cell;
 use libretrv_content::tables::PlaceableItems;
-use libretrv_store::{AccountId, MAX_OBJECT_PATH, OBJECT_ROTATIONS, ObjectId, PlacedObject};
+use libretrv_store::{
+    AccountId, MAX_OBJECT_PATH, OBJECT_ROTATIONS, OBJECT_TILTS, ObjectId, PlacedObject,
+};
 
 use crate::block::BlockCatalog;
 use crate::columns::material_cell;
@@ -17,11 +22,15 @@ use crate::geom::BlockPos;
 pub const MAX_WORLD_OBJECTS: usize = 4096;
 
 /// Where an object's cell carries its quarter turns: wire bits 27 and 28, the building tool's
-/// placement value (`FUN_14077f260`).
+/// placement value (`FUN_14077f260`). They count as a blueprint anchor's do
+/// ([`anchor_object_turns`]).
 const ANCHOR_TURN_SHIFT: u32 = 27;
 
-/// The bits of [`ANCHOR_TURN_SHIFT`].
-const ANCHOR_TURN_MASK: u32 = 0b11 << ANCHOR_TURN_SHIFT;
+/// Where an object's cell carries its tilt: wire bits 24 to 26, the tool's rotation.
+const ANCHOR_TILT_SHIFT: u32 = 24;
+
+/// The bits of [`ANCHOR_TURN_SHIFT`] and [`ANCHOR_TILT_SHIFT`].
+const ANCHOR_TOOL_MASK: u32 = 0b11 << ANCHOR_TURN_SHIFT | 0b111 << ANCHOR_TILT_SHIFT;
 
 /// The cell bit of a used Delve Gateway, set beside its turns at the rush: data 0x08000000 at the
 /// placement, 0x28000000 once its delve generates.
@@ -39,6 +48,8 @@ pub struct ObjectView {
     /// Quarter turns about the vertical axis, below [`OBJECT_ROTATIONS`] (what a turn means on the
     /// wire is trvd's:).
     pub rotation: u8,
+    /// How it hangs: 0 on a floor, 1 on the wall behind it.
+    pub tilt: u8,
     /// The account that placed it; `None` for the server.
     pub owner: Option<AccountId>,
     /// The entity id it is shown with. It is drawn from the registry's counter the first time a
@@ -64,6 +75,7 @@ impl From<PlacedObject> for ObjectView {
             path: object.path,
             cell: BlockPos::new(x, y, z),
             rotation: object.rotation,
+            tilt: object.tilt,
             owner: object.owner,
             entity: None,
         }
@@ -79,14 +91,17 @@ pub struct ObjectSpec {
     pub cell: BlockPos,
     /// Quarter turns about the vertical axis.
     pub rotation: u8,
+    /// How it hangs ([`ObjectView::tilt`]).
+    pub tilt: u8,
 }
 
-/// Checks an object's prefab path and rotation as libretrv-store will ([`RejectReason::InvalidObject`]).
-pub(crate) fn check_object(path: &str, rotation: u8) -> Result<(), RejectReason> {
+/// Checks an object's prefab path, rotation and tilt as libretrv-store will ([`RejectReason::InvalidObject`]).
+pub(crate) fn check_object(path: &str, rotation: u8, tilt: u8) -> Result<(), RejectReason> {
     let valid = !path.is_empty()
         && path.len() <= MAX_OBJECT_PATH
         && !path.chars().any(char::is_control)
-        && rotation < OBJECT_ROTATIONS;
+        && rotation < OBJECT_ROTATIONS
+        && tilt < OBJECT_TILTS;
     if valid {
         Ok(())
     } else {
@@ -103,14 +118,32 @@ pub struct ObjectItem {
     pub spawn: String,
 }
 
+/// What stands in the cell of an object ([`ObjectCatalog::anchor`], [`ObjectCatalog::record`]).
+#[derive(Clone, Debug)]
+struct Stand {
+    /// Its item's material cell, unturned.
+    cell: Cell,
+    /// Its item's record, for an object the client draws from it.
+    record: Option<Arc<[u8]>>,
+}
+
+/// Whether the client itself draws an object of the item record `record`, as the record's field 6
+/// names (a decoration), or by its cell alone (a plant's empty record). A record that names an
+/// entity in its field 0 or 2 is a station's or an NPC's, which stands only where the server
+/// spawns that entity.
+fn drawn(record: &[u8]) -> bool {
+    let doc = binfab::parse_sections(record);
+    (doc.sections.first()).is_some_and(|names| names.get(0).is_none() && names.get(2).is_none())
+}
+
 /// Which held items place objects, and what from.
 #[derive(Clone, Debug, Default)]
 pub struct ObjectCatalog {
     /// ASCII-lowercased item path to the item.
     by_item: HashMap<String, ObjectItem>,
-    /// ASCII-lowercased spawn path to its item's material cell, unturned; the
-    /// first of the items placing a spawn wins, in the items' order.
-    anchors: HashMap<String, Cell>,
+    /// ASCII-lowercased spawn path to what stands in its cell; the first of the items placing a
+    /// spawn wins, in the items' order.
+    stands: HashMap<String, Stand>,
 }
 
 impl ObjectCatalog {
@@ -128,7 +161,7 @@ impl ObjectCatalog {
             .iter()
             .filter(|item| item.material.is_anchor() || item.places.is_some())
             .filter(|item| blocks.item_block(&item.path).is_none())
-            .filter(|item| check_object(item.spawn_path(), 0).is_ok())
+            .filter(|item| check_object(item.spawn_path(), 0, 0).is_ok())
             .filter(|item| exists(item.spawn_path()))
             .collect();
         let mut catalog = Self::from_pairs(
@@ -139,7 +172,9 @@ impl ObjectCatalog {
         for item in objects {
             if let Some(cell) = material_cell(item.material) {
                 let spawn = item.spawn_path().to_ascii_lowercase();
-                catalog.anchors.entry(spawn).or_insert(cell);
+                let record = drawn(&item.record).then(|| Arc::from(item.record.as_slice()));
+                let stand = Stand { cell, record };
+                catalog.stands.entry(spawn).or_insert(stand);
             }
         }
         catalog
@@ -156,21 +191,32 @@ impl ObjectCatalog {
         }
         Self {
             by_item,
-            anchors: HashMap::new(),
+            stands: HashMap::new(),
         }
     }
 
-    /// The cell a player's object spawned from `spawn` holds, turned `rotation` quarter turns:
-    /// its item's material, the turns in wire bits 27 and 28. `None` when no item
-    /// with a material places it.
+    /// The cell an object spawned from `spawn` holds, turned `rotation` quarter turns and hung by
+    /// `tilt`: its item's material with the building tool's bits. `None` when no item with a
+    /// material places it.
     #[must_use]
-    pub fn anchor(&self, spawn: &str, rotation: u8) -> Option<Cell> {
-        let cell = self.anchors.get(&spawn.to_ascii_lowercase())?;
-        let turns = u32::from(rotation % OBJECT_ROTATIONS) << ANCHOR_TURN_SHIFT;
+    pub fn anchor(&self, spawn: &str, rotation: u8, tilt: u8) -> Option<Cell> {
+        let cell = self.stands.get(&spawn.to_ascii_lowercase())?.cell;
+        let turns = u32::from(anchor_object_turns(rotation)) << ANCHOR_TURN_SHIFT;
+        let tilt = u32::from(tilt % OBJECT_TILTS) << ANCHOR_TILT_SHIFT;
         Some(Cell {
-            data: (cell.data & !ANCHOR_TURN_MASK) | turns,
-            ..*cell
+            data: (cell.data & !ANCHOR_TOOL_MASK) | turns | tilt,
+            ..cell
         })
+    }
+
+    /// The record the cell of an object spawned from `spawn` carries, `Some` for one the client
+    /// draws from it: such an object is its cell alone, and no entity of the server's.
+    #[must_use]
+    pub fn record(&self, spawn: &str) -> Option<&Arc<[u8]>> {
+        self.stands
+            .get(&spawn.to_ascii_lowercase())?
+            .record
+            .as_ref()
     }
 
     /// The object the held item at `path` places (ASCII case ignored), if it places one.
@@ -224,6 +270,7 @@ mod tests {
                 value: 1,
             },
             places: places.map(str::to_owned),
+            record: Vec::new(),
         }
     }
 
@@ -295,15 +342,16 @@ mod tests {
 
     #[test]
     fn object_paths_and_rotations_are_checked() {
-        assert_eq!(check_object("placeable/deco/a", 3), Ok(()));
-        for (path, rotation) in [
-            ("", 0),
-            ("placeable/deco/a", 4),
-            ("a\u{7}", 0),
-            (&*"p".repeat(MAX_OBJECT_PATH + 1), 0),
+        assert_eq!(check_object("placeable/deco/a", 3, 7), Ok(()));
+        for (path, rotation, tilt) in [
+            ("", 0, 0),
+            ("placeable/deco/a", 4, 0),
+            ("placeable/deco/a", 0, 8),
+            ("a\u{7}", 0, 0),
+            (&*"p".repeat(MAX_OBJECT_PATH + 1), 0, 0),
         ] {
             assert_eq!(
-                check_object(path, rotation),
+                check_object(path, rotation, tilt),
                 Err(RejectReason::InvalidObject)
             );
         }

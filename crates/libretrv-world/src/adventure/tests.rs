@@ -2921,6 +2921,7 @@ fn sky_realm_air_but_arrival() {
         pos: [1, 2, 2],
         prefab: "placeable/zq_station_interactive".into(),
         turns: 0,
+        tilt: 0,
     };
     source.insert(
         path.clone(),

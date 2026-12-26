@@ -583,6 +583,7 @@ mod tests {
                 pos,
                 prefab: open,
                 turns: 0,
+                tilt: 0,
             }],
             switches: vec![PieceSwitch {
                 cell: PieceCell {

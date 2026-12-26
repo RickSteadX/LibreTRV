@@ -60,6 +60,7 @@ fn fishing_content() -> libretrv_world::WorldContent {
             value: 0,
         },
         places: None,
+        record: Vec::new(),
     };
     let placeable = libretrv_content::tables::PlaceableItems { items: vec![pool] };
     let blocks = libretrv_world::BlockCatalog::from_keys(keys.chain([water, source])).unwrap();
