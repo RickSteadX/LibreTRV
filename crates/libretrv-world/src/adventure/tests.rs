@@ -2769,8 +2769,10 @@ fn dungeon_blocks_set_no_item() {
             let column = KiwiColumn::decode(&kiwi::inflate_column(&blob).unwrap()).unwrap();
             let cell = column.cell(lx, y as usize, lz).unwrap_or(AIR_CELL);
             let pos = BlockPos::new(x, y, z);
-            assert_eq!(terrain.shown_cell(pos, open), Some(cell), "{pos:?}");
-            cell
+            // Its light is worked out as it is sent (crate::light).
+            let shown = terrain.shown_cell(pos, open).unwrap();
+            assert_eq!((shown.kind, shown.data), (cell.kind, cell.data), "{pos:?}");
+            shown
         });
         assert_eq!(protected, open);
         protected

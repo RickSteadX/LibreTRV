@@ -1445,13 +1445,30 @@ impl Instance {
         }
         // A cave's restores to come (crate::geode::clouds, crate::converters).
         let scheduled = self.scheduled_in(origin);
-        let encoded = terrain.encode_column_with(origin, open, baked, (&bodies, &scheduled));
+        let beside = self.edits_beside(origin);
+        let encoded =
+            terrain.encode_column_with(origin, open, baked, (&bodies, &scheduled), &beside);
         Some(encoded.map(|mut column| {
             if let Some(plot) = lot {
                 (column.owner, column.apply_owner) = (Some(plot.id.0), true);
             }
             column
         }))
+    }
+
+    /// The cells the players built in the columns beside the one at `origin`, which its light
+    /// takes in: each column's place about it and its cells ([`Instance::baked_cells`]).
+    fn edits_beside(&self, origin: [i32; 2]) -> Vec<(usize, Vec<(u32, Cell)>)> {
+        let near = (0..9).filter(|&i| i != 4).filter_map(|i| {
+            // Below 9.
+            let [x, z] = [i as i32 % 3 - 1, i as i32 / 3 - 1];
+            let at = [origin[0] + x * COLUMN_EDGE, origin[1] + z * COLUMN_EDGE];
+            let built = (self.plots.at(BlockPos::new(at[0], 0, at[1])))
+                .is_some_and(|plot| plot.cornerstone.is_some())
+                || !self.edits.positions_in_column(at).is_empty();
+            built.then(|| (i, self.baked_cells(at, true)))
+        });
+        near.collect()
     }
 
     /// The cells of the positions inside the column at `origin` that the world's edits hold, when

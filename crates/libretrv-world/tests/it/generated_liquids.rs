@@ -129,7 +129,9 @@ fn generated_flows_settle_at_load() {
     let column = t.instance(world).column(origin, false).unwrap().unwrap();
     let column = decoded(&column.column);
     for &(pos, _, shown) in &flowed {
-        assert_eq!(cell_in(&column, origin, [pos.x, pos.y, pos.z]), Some(shown));
+        // Its light is worked out as it is sent.
+        let sent = cell_in(&column, origin, [pos.x, pos.y, pos.z]).unwrap();
+        assert_eq!((sent.kind, sent.data), (shown.kind, shown.data));
     }
 }
 

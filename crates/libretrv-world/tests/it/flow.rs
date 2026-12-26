@@ -138,12 +138,11 @@ fn broken_bank_lets_water_in() {
     let sent = t.hub().column([32, 32], false).unwrap().unwrap();
     let column = decoded(&sent.column);
     for &pos in [wall].iter().chain(&drop).chain(&trench[..7]) {
-        let cell = t.hub().cell_at(pos, false);
-        assert_eq!(
-            cell_in(&column, [32, 32], pos.to_array()),
-            cell,
-            "{pos} to a late joiner"
-        );
+        // Its light is worked out as it is sent.
+        let held = t.hub().cell_at(pos, false).unwrap();
+        let sent = cell_in(&column, [32, 32], pos.to_array()).unwrap();
+        let (held, sent) = ((held.kind, held.data), (sent.kind, sent.data));
+        assert_eq!(sent, held, "{pos} to a late joiner");
     }
 
     // Mended: a 1-wide trench has no two still sides to hold any of it.

@@ -2661,8 +2661,8 @@ pub(crate) mod tests {
         let (digest, text) = captured_path(model);
         // As before world generation (79e6875): every message byte for byte, the columns
         // inflated (the set's own go out at level 9 since; at level 6, the messages as sent hashed
-        // to 3dcd823a689f60a4 as before).
-        assert_eq!(format!("{digest:016x}"), "cb1f2c25909d835b");
+        // to 3dcd823a689f60a4 as before), but the edited ones, which are lit anew since.
+        assert_eq!(format!("{digest:016x}"), "50af85dd4cbff8ff");
         assert_eq!(text, PINNED_TEXT);
     }
 

@@ -51,6 +51,11 @@ impl<K: Eq + Hash, V> Kept<K, V> {
         &entry.or_insert_with(|| (value, AtomicU64::new(now))).0
     }
 
+    /// Takes the value kept under `key` away.
+    pub(crate) fn take(&mut self, key: &K) -> Option<V> {
+        Some(self.entries.remove(key)?.0)
+    }
+
     /// Drops the least recently read until `keep` are left.
     fn shrink_to(&mut self, keep: usize) {
         let Some(drop) = self.entries.len().checked_sub(keep).filter(|&n| n > 0) else {

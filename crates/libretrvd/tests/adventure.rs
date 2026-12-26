@@ -171,9 +171,20 @@ async fn player_walks_into_next_biome() {
     let again = columns(&drain_until(&mut player, deadline).await);
     let back: HashSet<(i32, i32)> = again.iter().map(|(_, origin, _)| *origin).collect();
     assert_eq!(back, asked.iter().copied().collect::<HashSet<_>>());
+    // But their light, which is worked out as they are sent.
+    let unlit = |mut column: libretrv_content::kiwi::KiwiColumn| {
+        for cells in column
+            .chunks
+            .iter_mut()
+            .filter_map(|chunk| chunk.cells.as_mut())
+        {
+            cells.light.fill(0);
+        }
+        column
+    };
     for (_, (x, z), column) in &again {
         let made = ground.column([*x, *z]).unwrap().to_kiwi(false, &[]);
-        assert_eq!(column, &made, "({x}, {z})");
+        assert_eq!(unlit(column.clone()), unlit(made), "({x}, {z})");
     }
 
     // The first border east of the spawn between zones of two biomes, as the client's layout
@@ -232,7 +243,7 @@ async fn player_walks_into_next_biome() {
         assert_eq!(*owned, lots.contains(&(*x, *z)), "({x}, {z})");
         assert!(origins.insert((*x, *z)), "a column twice: ({x}, {z})");
         let made = ground.column([*x, *z]).unwrap().to_kiwi(false, &[]);
-        assert_eq!(column, &made, "({x}, {z})");
+        assert_eq!(unlit(column.clone()), unlit(made), "({x}, {z})");
     }
     // Each lot streamed brings its plot, standing on its edge.
     let mut stands: Vec<[i32; 3]> = ground
