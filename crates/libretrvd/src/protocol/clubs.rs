@@ -375,8 +375,9 @@ pub fn club_line(connection: u64, text: &str) -> RawMessage {
 }
 
 /// What a club chat channel's name starts with: the client takes every channel so named for a
-/// club's, class 3 (`FUN_1403011c0`).
-pub const CLUB_CHANNEL_PREFIX: &str = "|club";
+/// club's, class 3 (`FUN_1403011c0`). It joins the prefix from `|` and `club` with `{0}{1}`,
+/// whose arguments its formatter counts from the last.
+pub const CLUB_CHANNEL_PREFIX: &str = "club|";
 
 /// A club request's answer as an `#INFO` line: the install key `key` in f7, which the client
 /// shows in its language, and `args` in f11, `[""]` for none (the invite's accept).
@@ -453,7 +454,7 @@ pub fn fixture_answer(
     super::events::action_event(actor, name, params, component)
 }
 
-/// The name of `club`'s chat channel, `|club<club id>` (the official suffix is unknown).
+/// The name of `club`'s chat channel, `club|<club id>` (the official suffix is unknown).
 #[must_use]
 pub fn club_channel_name(club: ClubId) -> String {
     format!("{CLUB_CHANNEL_PREFIX}{}", club.0)
@@ -467,7 +468,7 @@ pub fn club_of_channel(name: &str) -> Option<ClubId> {
 }
 
 /// The client of `connection` joined to `club`'s chat channel under the club's name `shown`:
-/// `CHANNEL_JOIN {0: "|club<id>", 1: name}`. f1 carries the display string as `$Channel_World`
+/// `CHANNEL_JOIN {0: "club|<id>", 1: name}`. f1 carries the display string as `$Channel_World`
 /// does for a world's channel, which the client looks up as a club name.
 #[must_use]
 pub fn club_channel_joined(connection: u64, club: ClubId, shown: &str) -> RawMessage {
@@ -480,7 +481,7 @@ pub fn club_channel_joined(connection: u64, club: ClubId, shown: &str) -> RawMes
 }
 
 /// The client of `connection` taken out of `club`'s chat channel: `NM_CHANNEL_LEFT {0:
-/// "|club<id>"}`, as a world change leaves a world's channel (the form).
+/// "club|<id>"}`, as a world change leaves a world's channel (the form).
 #[must_use]
 pub fn club_channel_left(connection: u64, club: ClubId) -> RawMessage {
     let left = wire::NmChannelLeft {

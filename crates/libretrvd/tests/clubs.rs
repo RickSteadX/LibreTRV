@@ -563,7 +563,7 @@ async fn club_channel(conn: &mut Client) -> (String, Option<String>) {
     loop {
         let message = conn.expect(wire::NetNm::TYPE_ID).await;
         match wire::NetNm::from_raw(&message).unwrap().inner() {
-            Ok(wire::NetNmInner::ChannelJoin(join)) if join.channel_name.starts_with("|club") => {
+            Ok(wire::NetNmInner::ChannelJoin(join)) if join.channel_name.starts_with("club|") => {
                 return (join.channel_name, join.channel_class);
             }
             Ok(wire::NetNmInner::NmChannelLeft(left)) => return (left.channel_name, None),
@@ -611,7 +611,8 @@ async fn club_line_reaches_listeners() {
     .await;
     let mut a = enter(&harness, GLYPH_A, EMAIL_A, 65).await;
     let (club, _) = club_state(&mut a.as_conn).await;
-    let channel = club_channel_name(libretrv_world::clubs::ClubId(club));
+    // The client takes a channel for a club's by this prefix alone.
+    let channel = format!("club|{club}");
     let shown = (channel.clone(), Some("Zq Crew".to_owned()));
     assert_eq!(club_channel(&mut a.as_conn).await, shown);
 
