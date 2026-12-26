@@ -487,11 +487,21 @@ impl Harness {
     /// Allows `glyph` with a display name and skips its first-entrance import, so it can log
     /// in; returns its local account id.
     pub async fn allow_and_skip(&self, glyph: u64, name: &str) -> u64 {
+        self.allow(glyph, Some(name)).await
+    }
+
+    /// Allows `glyph` without a display name, as a sign-up makes an account, and skips its
+    /// import; returns its local id.
+    pub async fn allow_unnamed(&self, glyph: u64) -> u64 {
+        self.allow(glyph, None).await
+    }
+
+    async fn allow(&self, glyph: u64, name: Option<&str>) -> u64 {
         let mut admin = self.admin().await;
         let account: AccountSummary = admin
             .call_as(&Request::AccountAllow(AccountAllowParams {
                 glyph_account_id: GlyphAccountId::new(glyph.to_string()).unwrap(),
-                display_name: Some(DisplayName::new(name).unwrap()),
+                display_name: name.map(|name| DisplayName::new(name).unwrap()),
             }))
             .await
             .unwrap();
@@ -1117,6 +1127,16 @@ pub async fn as_handshake(conn: &mut Client, version: &str) -> bool {
 /// to the world assignment. `Err` holds the connection when the server refused the login (closed
 /// without answering).
 pub async fn as_login(harness: &Harness, glyph: u64, email: &str) -> Result<AsSession, Client> {
+    as_login_naming(harness, glyph, email, None).await
+}
+
+/// [`as_login`], `name` typed at the name prompt.
+pub async fn as_login_naming(
+    harness: &Harness,
+    glyph: u64,
+    email: &str,
+    name: Option<&str>,
+) -> Result<AsSession, Client> {
     let ticket = ticket(glyph, email);
     let mut conn = Client::connect(harness.as_addr()).await;
     assert!(as_handshake(&mut conn, VERSION).await, "version refused");
@@ -1146,6 +1166,12 @@ pub async fn as_login(harness: &Harness, glyph: u64, email: &str) -> Result<AsSe
         let assignment = frame.iter().find_map(reading::parse_world_assignment);
         for message in &frame {
             assert_eq!(message.type_id, wire::NetNm::TYPE_ID, "only NET_NM");
+            let prompt = wire::NetNmInner::NmRequestName(wire::NmRequestName::default());
+            if wire::NetNm::from_raw(message).unwrap().inner() == Ok(prompt) {
+                let name = name.expect("a name for the name prompt");
+                let typed = libretrv_client::choices::chosen_name(name);
+                conn.send(&typed).await;
+            }
         }
         notices.push(frame);
         if let Some(assignment) = assignment {
@@ -1502,7 +1528,18 @@ pub struct Player {
 
 /// Logs `glyph` in and walks it into the hub, as the real client did in S1.
 pub async fn enter(harness: &Harness, glyph: u64, email: &str, nonce: i64) -> Player {
-    let session = as_login(harness, glyph, email)
+    enter_naming(harness, glyph, email, nonce, None).await
+}
+
+/// [`enter`], `name` typed at the login's name prompt.
+pub async fn enter_naming(
+    harness: &Harness,
+    glyph: u64,
+    email: &str,
+    nonce: i64,
+    name: Option<&str>,
+) -> Player {
+    let session = as_login_naming(harness, glyph, email, name)
         .await
         .unwrap_or_else(|_| panic!("login refused"));
     let addr = SocketAddr::from(([127, 0, 0, 1], session.assignment.port));

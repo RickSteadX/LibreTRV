@@ -772,10 +772,10 @@ async fn invitee(shared: &Shared, name: &str) -> Invitee {
         protocol::account_name(label, id.0).eq_ignore_ascii_case(name)
     };
     let sessions = shared.registry.in_world_sessions();
-    let found = (sessions.into_iter()).find(|s| named(s.account.label.as_deref(), s.account.id));
+    let found = (sessions.into_iter()).find(|s| named(s.label(), s.account.id));
     if let Some(session) = found {
         let account = session.account.id;
-        let name = session.account.label.clone();
+        let name = session.label().map(str::to_owned);
         return Invitee::Online { account, name };
     }
     if account_named(shared, name).await.is_some() {

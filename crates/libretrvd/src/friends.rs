@@ -424,12 +424,11 @@ enum Refused {
 /// The name `session`'s player goes by.
 pub(crate) async fn own_name(shared: &Shared, session: &Session) -> String {
     let account = session.account.id;
-    let label = session.account.label.clone();
     let named = shared
         .store
         .call(move |store| name_in(store, account))
         .await;
-    named.unwrap_or_else(|_| protocol::account_name(label.as_deref(), account.0))
+    named.unwrap_or_else(|_| protocol::account_name(session.label(), account.0))
 }
 
 /// Both sides became friends: each gets the other's entry as a friend, and their badges are

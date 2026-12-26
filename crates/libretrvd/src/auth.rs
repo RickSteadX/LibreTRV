@@ -859,6 +859,7 @@ async fn choose_name(
         };
         match refusal {
             None => {
+                session.set_chosen_name(&typed);
                 conn.send(&protocol::name_answer(session.id, None)).await?;
                 info!(session = session.id, account = %account, "the player chose its name");
                 return Ok(typed);

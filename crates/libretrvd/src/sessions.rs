@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
 use libretrv_codec::RawMessage;
@@ -52,6 +52,8 @@ pub(crate) struct Session {
     pub(crate) id: u64,
     glyph: u64,
     pub(crate) account: AccountInfo,
+    /// The name the player chose at this login ([`Session::set_chosen_name`]).
+    chosen_name: OnceLock<String>,
     /// The world its next world login goes to; a world change moves it
     /// ([`Registry::change_world`]).
     assignment: Mutex<Assignment>,
@@ -226,6 +228,17 @@ impl Departure {
 }
 
 impl Session {
+    /// The display name the player goes by: the one chosen at this login, else the account's.
+    pub(crate) fn label(&self) -> Option<&str> {
+        let chosen = self.chosen_name.get();
+        chosen.or(self.account.label.as_ref()).map(String::as_str)
+    }
+
+    /// The player chose `name` at this login's name prompt, and the store took it.
+    pub(crate) fn set_chosen_name(&self, name: &str) {
+        self.chosen_name.get_or_init(|| name.to_owned());
+    }
+
     pub(crate) fn phase(&self) -> Phase {
         lock(&self.state).phase
     }
@@ -762,6 +775,7 @@ impl Registry {
             id,
             glyph: claim.glyph,
             account,
+            chosen_name: OnceLock::new(),
             assignment: Mutex::new(assignment),
             started: SystemTime::now(),
             tag: random_tag(),
@@ -1169,7 +1183,10 @@ impl Registry {
         sessions
             .iter()
             .map(|session| SessionSummary {
-                account: session.account.clone(),
+                account: AccountInfo {
+                    label: session.label().map(str::to_owned),
+                    ..session.account.clone()
+                },
                 world_name: (session.phase() == Phase::InWorld)
                     .then(|| session.assignment().world_name),
                 started: session.started,
