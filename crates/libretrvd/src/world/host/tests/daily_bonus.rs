@@ -62,8 +62,8 @@ fn entry_shows_daily_bonus() {
     let own = loaded
         .iter()
         .position(|message| message.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID);
-    // After the respawn gate open (loaded, the gate, the bonus).
-    let bonus = wire::WorldNetEvent::from_raw(&loaded[own.unwrap() + 2]).unwrap();
+    // What opens the Welcome screen on it once her client has loaded.
+    let bonus = wire::WorldNetEvent::from_raw(&protocol::login_bonus(41)).unwrap();
     let bonus = (
         bonus.event_name.as_str(),
         bonus.event_constant,

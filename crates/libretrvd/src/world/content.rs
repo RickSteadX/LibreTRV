@@ -144,8 +144,7 @@ pub struct EntryContext {
     /// entity counter; filled in with [`EntryContext::profile`].
     pub embedded_ids: Vec<u64>,
     /// Today's weekday, Monday 0, plus 7 in a Bonus Week (its f3), which the entry's Daily Bonus
-    /// service shows. It comes with the `OnLoginBonus` that opens the Welcome screen on it after
-    /// the own line. `None`, neither, for an entry rendered outside a world host.
+    /// service shows. `None`, the captured one, for an entry rendered outside a world host.
     pub weekday: Option<i64>,
     /// The `leaderboardcontest` service's 0x2E6, built at the entry; `None`, the captured one, for
     /// an entry rendered outside a world host.
@@ -174,8 +173,8 @@ pub struct EntryContext {
     /// Whether the localized notices go after the own line rather than before the permission
     /// state (an adventure2 world's `entry.notices`, libretrv_world::worlds::adventure2::Notices).
     pub notices_last: bool,
-    /// Whether `OnLoginBonus` opens the Welcome screen after the own line (an adventure2 world's
-    /// `entry.welcome`; never in a tutorial world).
+    /// Whether `OnLoginBonus` opens the Welcome screen once the client has loaded the world (an
+    /// adventure2 world's `entry.welcome`; never in a tutorial world).
     pub welcome: bool,
 }
 

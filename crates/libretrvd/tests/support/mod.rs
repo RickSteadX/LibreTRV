@@ -1500,11 +1500,16 @@ pub fn movement_update_with(actor: u64, at: [f32; 3], velocity: [f32; 3], time: 
     .to_raw()
 }
 
-/// Reads the `Confirm` of a `MovementUpdate`: its time.
+/// Reads the `Confirm` of a `MovementUpdate`: its time. The first one's comes after the
+/// `OnLoginBonus`.
 pub async fn expect_confirm(conn: &mut Client, entity: u64) -> f64 {
     use libretrvd::world::net_event::Param;
     let message = conn.expect(wire::WorldNetEvent::TYPE_ID).await;
-    let (actor, name, params) = server_event(&message);
+    let (mut actor, mut name, mut params) = server_event(&message);
+    if name == "OnLoginBonus" {
+        let message = conn.expect(wire::WorldNetEvent::TYPE_ID).await;
+        (actor, name, params) = server_event(&message);
+    }
     assert_eq!((actor, name.as_str()), (entity, "Confirm"));
     let [Param::F64(time)] = params[..] else {
         panic!("Confirm params {params:?}");
@@ -1577,10 +1582,9 @@ pub async fn enter_naming(
     let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let entity = reading::parse_local_player_loaded(&loaded).unwrap();
     assert_ne!(entity, 0);
-    // The respawn gate open, then `OnLoginBonus`, follow the own line.
+    // The respawn gate open follows the own line.
     let gate = conn.expect(wire::WorldEntityUpdate::TYPE_ID).await;
     assert_eq!(reading::parse_respawn_gate(&gate), Some(true));
-    conn.expect(wire::WorldNetEvent::TYPE_ID).await;
     Player {
         glyph,
         social: session.social,

@@ -343,7 +343,7 @@ pub struct EntryRules {
     /// Where the 16 localized notices go.
     #[serde(default)]
     pub notices: Notices,
-    /// Whether the entry opens the Welcome screen (`OnLoginBonus` after the own line).
+    /// Whether the Welcome screen opens (`OnLoginBonus`) once the client has loaded the world.
     #[serde(default = "yes")]
     pub welcome: bool,
     /// Whether the frame after the own line holds the own 0x36 {f1 true} and 0x2F0 with the recent

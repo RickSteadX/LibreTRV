@@ -142,6 +142,8 @@ async fn answers_world_ping() {
     while !(confirmed && pinged.is_some() && syncs.len() >= 2) {
         let (actor, name, component, params) = expect_event(&mut a.world).await;
         match name.as_str() {
+            // The first movement opens the Welcome screen.
+            "OnLoginBonus" => {}
             "Confirm" => confirmed = true,
             // {0: own, 1: (the client's time, the world clock), 4: 84}.
             "Ping" => {

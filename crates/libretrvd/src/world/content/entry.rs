@@ -2562,12 +2562,6 @@ impl HubEntry {
         let loaded = messages
             .iter()
             .position(|message| message.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID);
-        // None in a tutorial world, so that the Welcome screen first opens in the hub, nor
-        // in the Drowned World.
-        if let (Some(_), Some(at), true) = (entry.weekday, loaded, entry.welcome) {
-            let bonus = crate::protocol::login_bonus(entry.entity_id);
-            messages.insert(at + 1, bonus);
-        }
         // The respawn gate open, right after it (every entry of the four captures).
         if let Some(at) = loaded {
             let gate = crate::protocol::respawn_gate_open(entry.entity_id);
@@ -3419,23 +3413,26 @@ mod tests {
         assert_eq!(loaded[7].field(0).unwrap().value, RawValue::Varint(1));
     }
 
-    /// An entry with a weekday opens the Welcome screen with `OnLoginBonus` after the own line,
-    /// but not in a tutorial world (none at the tutorial's entry).
+    /// The entry leaves the `OnLoginBonus` to the client's first movement (`world::game`), and a
+    /// tutorial world has none at all.
     #[test]
-    fn tutorial_entry_skips_welcome() {
+    fn entry_leaves_welcome_for_later() {
         let hub = HubEntry::synthetic(None).unwrap();
-        let welcomes = |kind| {
+        let kinds = [
+            (WorldKind::Hub, true),
+            (WorldKind::Adventure, true),
+            (WorldKind::Tutorial, false),
+        ];
+        for (kind, welcome) in kinds {
             let mut at = EntryContext::new(1, "w", kind, 1, GLYPH, OWN, [0; 3]);
             at.weekday = Some(2);
+            assert_eq!(at.welcome, welcome);
             let loaded = hub.player_loaded_messages(&at);
-            loaded.iter().any(|message| {
+            assert!(!loaded.iter().any(|message| {
                 wire::WorldNetEvent::from_raw(message)
                     .is_ok_and(|event| event.event_name == "OnLoginBonus")
-            })
-        };
-        assert!(welcomes(WorldKind::Hub));
-        assert!(welcomes(WorldKind::Adventure));
-        assert!(!welcomes(WorldKind::Tutorial));
+            }));
+        }
     }
 
     #[test]
