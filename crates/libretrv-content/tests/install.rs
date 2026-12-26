@@ -1405,8 +1405,9 @@ fn club_levels_read_their_rows() {
     let levels = tables::ClubLevels::load(install).unwrap();
     let experience: Vec<i64> = levels.rows.iter().map(|row| row.experience).collect();
     assert_eq!(experience[..4], [0, 24_000, 30_000, 60_000]);
-    assert_eq!((levels.rows.len(), levels.highest()), (12, 11));
+    assert_eq!((levels.rows.len(), levels.highest()), (12, 10));
     assert_eq!(levels.rows[1].places, [(0, 2), (4, 1)]);
     assert_eq!(levels.to_next(0), Some(24_000));
+    assert_eq!(levels.to_next(10), None);
     assert_eq!(levels.vault_caps, [3_000, 9_000, -1]);
 }

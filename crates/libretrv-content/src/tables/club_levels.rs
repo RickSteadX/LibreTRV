@@ -72,17 +72,20 @@ impl ClubLevels {
         Ok(Self::parse(&install.read(CLUB_LEVELS_PATH)?))
     }
 
-    /// The experience level `level` takes to the next: row `level + 1`'s; `None` at the highest
-    /// level.
+    /// The experience a club that gained `level` levels takes to the next: row `level + 1`'s, which
+    /// it holds; `None` at the highest level, where that is the last row.
     #[must_use]
     pub fn to_next(&self, level: u32) -> Option<i64> {
+        if level >= self.highest() {
+            return None;
+        }
         let row = usize::try_from(level).ok()?.checked_add(1)?;
         self.rows.get(row).map(|row| row.experience.max(1))
     }
 
-    /// The highest level: the last row's number less one, 0 with none.
+    /// The most levels a club gains: the last row's number less one, 0 with none.
     #[must_use]
     pub fn highest(&self) -> u32 {
-        u32::try_from(self.rows.len().saturating_sub(1)).unwrap_or(u32::MAX)
+        u32::try_from(self.rows.len().saturating_sub(2)).unwrap_or(u32::MAX)
     }
 }

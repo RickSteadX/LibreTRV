@@ -7,8 +7,8 @@
 #
 # KFixtureType: 0 Base, 1 Combat, 2 Utility, 3 Ultimate, 4 Event.
 #
-# `level` is the fixture's 0x332 f0 on the `club/levels` row scale. A club of level L reads row L +
-# 1: a level-0 club already holds row 1's places, 2 Base and 1 Event.
+# `level` is the fixture's 0x332 f0, the club's level it needs. A new club is level 1 and holds the
+# places of the `club/levels` row 1, 2 Base and 1 Event.
 
 # The `club/levels` row that opens each place, per KFixtureType and in place order. Wiki's slot
 # table: L1 Base 1 and 2, L2 Combat 1, L3 Utility 1, L4 Combat 2, L5 Ultimate 1, L6 Utility 2. Then
