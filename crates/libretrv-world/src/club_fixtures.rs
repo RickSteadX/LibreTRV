@@ -506,33 +506,35 @@ pub fn club_level(club: &Club) -> u32 {
     club.progress.level
 }
 
-/// Why a fixture request changes nothing: `$ClubUI_FixtureFailure_*` in its order. The numbers
-/// are a guess.
+/// Why a fixture request changes nothing, by the client's number for it (`FUN_14067bb90`, whose
+/// texts are [`FixtureRefusal::key`]'s; 0 is none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FixtureRefusal {
-    /// 1: a request trvd cannot read or serve here (outside the club's world, a fixture moved).
-    InternalError = 1,
-    /// 2: the rank lacks the permission.
-    InsufficientPrivilege = 2,
-    /// 3: the vault is short, or full for a donation.
-    InsufficientCurrency = 3,
-    /// 4: the club's level is too low for the fixture.
-    InsufficientClubLevel = 4,
-    /// 5: no fixture there.
-    NoFixtureInThatSlot = 5,
-    /// 6: the Rally of Heroes holds heroes, so it is neither taken up nor upgraded (the
-    /// exe's code 6; `Registry::rally_has_heroes`).
+    /// The rank lacks the permission.
+    InsufficientPrivilege = 1,
+    /// The vault is short, or full for a donation.
+    InsufficientCurrency = 2,
+    /// The club's level is too low for the fixture.
+    InsufficientClubLevel = 3,
+    /// No fixture there.
+    NoFixtureInThatSlot = 4,
+    /// The fixture stands in a place already.
+    AlreadyPlaced = 5,
+    /// The Rally of Heroes holds heroes, so it is neither taken up nor upgraded
+    /// (`Registry::rally_has_heroes`).
     HasAdventureNpc = 6,
-    /// 8: paid already.
+    /// Paid already.
     AlreadyActive = 8,
-    /// 9: at T3.
+    /// At T3.
     AlreadyMaxLevel = 9,
-    /// 10: a fixture of another type, or one the club owns already.
+    /// A fixture of another type, or one the club owns already.
     BadFixtureType = 10,
-    /// 11: the place is locked at the club's level.
+    /// The place is locked at the club's level.
     SlotLocked = 11,
-    /// 12: the place holds another fixture.
-    NoOpenSlot = 12,
+    /// A request trvd cannot read or serve here (outside the club's world).
+    InternalError = 12,
+    /// The place holds another fixture.
+    NoOpenSlot = 13,
 }
 
 impl FixtureRefusal {
@@ -551,6 +553,7 @@ impl FixtureRefusal {
             Self::InsufficientCurrency => "$ClubUI_FixtureFailure_InsufficientCurrency",
             Self::InsufficientClubLevel => "$ClubUI_FixtureFailure_InsufficientClubLevel",
             Self::NoFixtureInThatSlot => "$ClubUI_FixtureFailure_NoFixtureInThatSlot",
+            Self::AlreadyPlaced => "$ClubUI_PlaceFixture_Already",
             Self::HasAdventureNpc => "$ClubUI_FixtureFailure_HasAdventureNpc",
             Self::AlreadyActive => "$ClubUI_FixtureFailure_AlreadyActive",
             Self::AlreadyMaxLevel => "$ClubUI_FixtureFailure_AlreadyMaxLevel",
@@ -743,7 +746,7 @@ pub fn plan(
                 return Err(FixtureRefusal::NoOpenSlot);
             }
             if owned.place.is_some() {
-                return Err(FixtureRefusal::InternalError);
+                return Err(FixtureRefusal::AlreadyPlaced);
             }
             let place = FixturePlace {
                 kind: *kind,

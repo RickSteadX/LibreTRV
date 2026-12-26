@@ -269,12 +269,20 @@ impl BlueprintIndex {
         index
     }
 
-    /// The path of the blueprint `name` (its file stem, case ignored): the first in path order.
+    /// The path of the blueprint `name`, case ignored: its file stem, or the stem behind its
+    /// folders as a club fixture's (`fixtures/fixture_armor_01`). Of several with that stem it is
+    /// the first in path order that lies in those folders.
     pub(crate) fn find(&self, name: &str) -> Option<&str> {
-        self.by_stem
-            .get(&name.to_ascii_lowercase())
-            .and_then(|(_, paths)| paths.first())
-            .map(String::as_str)
+        let folded = name.to_ascii_lowercase();
+        let stem = folded.rsplit('/').next().unwrap_or(&folded);
+        let (_, paths) = self.by_stem.get(stem)?;
+        let lies_there = |path: &&String| {
+            let path = path.to_ascii_lowercase();
+            let path = path.strip_suffix(EXTENSION).unwrap_or(&path);
+            let before = path.strip_suffix(folded.as_str());
+            before.is_some_and(|before| before.is_empty() || before.ends_with('/'))
+        };
+        paths.iter().find(lies_there).map(String::as_str)
     }
 
     /// At most `max` names that start with `prefix` (case ignored), in order, and how many do.
@@ -331,8 +339,11 @@ enum Source {
         root: PathBuf,
         opened: Mutex<Weak<Opened>>,
     },
-    /// A fixed set, by folded name (the name as given, and the blueprint).
-    Fixed(BTreeMap<String, (String, Arc<Blueprint>)>),
+    /// A fixed set, found as the install's are: the blueprints by the path the index gives.
+    Fixed {
+        index: BlueprintIndex,
+        set: BTreeMap<String, Arc<Blueprint>>,
+    },
 }
 
 /// Where `!stamp` finds blueprints: the install's, or a fixed set for tests.
@@ -395,7 +406,7 @@ impl std::fmt::Debug for Blueprints {
                 .field("install", root)
                 .field("open", &Self::open_now(opened))
                 .finish(),
-            Source::Fixed(set) => f
+            Source::Fixed { set, .. } => f
                 .debug_struct("Blueprints")
                 .field("fixed", &set.len())
                 .finish(),
@@ -423,13 +434,15 @@ impl Blueprints {
         blueprints: impl IntoIterator<Item = (impl Into<String>, Blueprint)>,
     ) -> Self {
         let mut set = BTreeMap::new();
+        let mut paths = Vec::new();
         for (name, blueprint) in blueprints {
-            let name = name.into();
-            set.entry(name.to_ascii_lowercase())
-                .or_insert_with(|| (name, Arc::new(blueprint)));
+            let path = format!("blueprints/{}{EXTENSION}", name.into());
+            paths.push(path.clone());
+            set.entry(path).or_insert_with(|| Arc::new(blueprint));
         }
+        let index = BlueprintIndex::from_paths(paths.iter().map(String::as_str));
         Self {
-            source: Source::Fixed(set),
+            source: Source::Fixed { index, set },
         }
     }
 
@@ -437,7 +450,7 @@ impl Blueprints {
     /// prefabs), until the result is dropped. Blocking: it may open the install.
     pub(crate) fn hold(&self) -> Result<Held, BlueprintError> {
         let opened = match &self.source {
-            Source::Fixed(_) => None,
+            Source::Fixed { .. } => None,
             Source::Install { root, opened } => Some(Self::opened(root, opened)?),
         };
         Ok(Held { _opened: opened })
@@ -476,9 +489,9 @@ impl Blueprints {
     /// install unless a [`Blueprints::hold`] keeps it, and reads an archive.
     pub(crate) fn load(&self, name: &str) -> Result<Arc<Blueprint>, BlueprintError> {
         match &self.source {
-            Source::Fixed(set) => set
-                .get(&name.to_ascii_lowercase())
-                .map(|(_, blueprint)| Arc::clone(blueprint))
+            Source::Fixed { index, set } => (index.find(name))
+                .and_then(|path| set.get(path))
+                .map(Arc::clone)
                 .ok_or(BlueprintError::NotFound),
             Source::Install { root, opened } => {
                 let opened = Self::opened(root, opened)?;
@@ -499,7 +512,7 @@ impl Blueprints {
     /// does not open. Blocking, like [`Blueprints::load`].
     pub(crate) fn has_prefab(&self, path: &str) -> bool {
         match &self.source {
-            Source::Fixed(_) => true,
+            Source::Fixed { .. } => true,
             Source::Install { root, opened } => Self::opened(root, opened).map_or(true, |opened| {
                 opened
                     .install
@@ -517,22 +530,7 @@ impl Blueprints {
         max: usize,
     ) -> Result<(Vec<String>, usize), BlueprintError> {
         match &self.source {
-            Source::Fixed(set) => {
-                let prefix = prefix.to_ascii_lowercase();
-                let matching: Vec<&String> = set
-                    .iter()
-                    .filter(|(folded, _)| folded.starts_with(&prefix))
-                    .map(|(_, (name, _))| name)
-                    .collect();
-                Ok((
-                    matching
-                        .iter()
-                        .take(max)
-                        .map(|&name| name.clone())
-                        .collect(),
-                    matching.len(),
-                ))
-            }
+            Source::Fixed { index, .. } => Ok(index.names(prefix, max)),
             Source::Install { root, opened } => {
                 Ok(Self::opened(root, opened)?.index.names(prefix, max))
             }
@@ -849,6 +847,12 @@ mod tests {
             Some("blueprints/a/e_f_castle_01.blueprint"),
             "the first in path order"
         );
+        assert_eq!(
+            index.find("B/e_f_castle_01"),
+            Some("blueprints/b/E_F_Castle_01.blueprint"),
+            "the one in the folder named"
+        );
+        assert_eq!(index.find("c/e_f_castle_01"), None);
         assert_eq!(index.find("castle"), None);
         assert_eq!(index.find("readme"), None);
         assert_eq!(
@@ -880,6 +884,21 @@ mod tests {
         } else {
             eprintln!("no TRV install at {}: skipped", root.display());
             None
+        }
+    }
+
+    #[test]
+    fn club_fixtures_found_in_install() {
+        let Some(root) = install_root() else {
+            return;
+        };
+        let blueprints = Blueprints::from_install(&root);
+        let _held = blueprints.hold().unwrap();
+        for def in &libretrv_world::club_fixtures::data().fixtures {
+            for tier in 0..3 {
+                let name = def.blueprint(tier);
+                assert!(blueprints.load(&name).is_ok(), "{name}");
+            }
         }
     }
 
@@ -962,7 +981,7 @@ mod tests {
         let blueprints = Blueprints::from_install(dir.path());
         let open = || match &blueprints.source {
             Source::Install { opened, .. } => Blueprints::open_now(opened),
-            Source::Fixed(_) => true,
+            Source::Fixed { .. } => true,
         };
         assert_eq!(blueprints.names("h", 10), Ok((vec!["hut".to_owned()], 1)));
         assert!(!open(), "dropped after the use");
