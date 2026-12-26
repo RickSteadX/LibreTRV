@@ -497,10 +497,12 @@ async fn the_window_ranks_kicks_and_disbands() {
         .await;
     assert_eq!(club_state(&mut b.as_conn).await.1[1], (2, Val::Int(5)));
 
-    // KickMember: B is told the club is gone for it, A keeps it alone.
+    // KickMember: B is told the club is gone for it, and its channel too, A keeps it alone.
     let kick = [Param::Int64(club), Param::Int64(2)];
     a.world.send(&window(a.entity, "KickMember", &kick)).await;
     assert_eq!(club_state(&mut b.as_conn).await, (club, Vec::new()));
+    let left = (club_channel_name(libretrv_world::clubs::ClubId(club)), None);
+    assert_eq!(club_channel(&mut b.as_conn).await, left);
     // A's answer, after the invite's and the promote's, then the state of the club it kept.
     while line(&mut a.as_conn).await != "$ClubCommand_MemberKicked" {}
     loop {
@@ -515,6 +517,7 @@ async fn the_window_ranks_kicks_and_disbands() {
         .send(&window(a.entity, "Disband", &[Param::Int64(club)]))
         .await;
     assert_eq!(club_state(&mut a.as_conn).await, (club, Vec::new()));
+    assert_eq!(club_channel(&mut a.as_conn).await, left);
     let mut admin = harness.admin().await;
     let clubs: Vec<ClubSummary> = admin.call_as(&Request::ClubList).await.unwrap();
     assert!(clubs.is_empty());

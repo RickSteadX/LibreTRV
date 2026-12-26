@@ -1081,22 +1081,14 @@ fn tell(shared: &Arc<Shared>, plan: &Plan) {
 fn sync_channels(shared: &Shared, session: &Session) {
     let account = session.account.id;
     let joined = session.club_channels();
-    let (heard, still_in) = {
-        let book = shared.clubs.read();
-        let still_in: BTreeSet<ClubId> = (joined.keys().copied())
-            .filter(|&club| book.standing(club, account).is_some())
-            .collect();
-        (book.heard_channels(account), still_in)
-    };
+    let heard = shared.clubs.read().heard_channels(account);
     for (&club, shown) in &joined {
         if heard.get(&club) == Some(shown) {
             continue;
         }
         session.leave_club_channel(club);
-        // Out of the club: its client dropped the channel with the club's removal.
-        if still_in.contains(&club) {
-            session.post_line(wire::club_channel_left(session.id, club));
-        }
+        // Out of the club, too: its client keeps the channel when the club goes.
+        session.post_line(wire::club_channel_left(session.id, club));
     }
     for (club, shown) in heard {
         if joined.get(&club) != Some(&shown) {
