@@ -1,0 +1,9 @@
+# The tiles of the Welcome screen's featured panel, in order (the player's own 0x354 f0). A placeholder: one tile
+# without a button, until the server has news of its own to show.
+tiles:
+  # Each text shows as written; one that starts with $ is a key of the client's language files.
+  - title: Welcome to LibreTRV
+    subtitle: A community-run server
+    text: Have fun, and help each other out. Server news will show up here.
+    # A picture the install holds, 367 by 657 here, or a prefab's path for its model.
+    picture: ui/store/welcome_store_july_2020.dds

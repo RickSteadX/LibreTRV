@@ -21,6 +21,7 @@ mod player;
 mod rewards;
 mod sales;
 mod store;
+mod welcome;
 
 use std::fmt;
 

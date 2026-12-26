@@ -22,6 +22,7 @@ use libretrv_world::{EntityIds, ItemStack};
 
 use super::costume::{self, Costumes};
 use super::look::{self, GearLooks, Look, Part};
+use super::welcome::{WELCOME_COMPONENT, WelcomeData};
 use super::{Collected, MasteryShown, OwnIds, PlayerProfile};
 use crate::protocol;
 use crate::world::classes::CLASS_NUMBERS;
@@ -2488,6 +2489,9 @@ impl PlayerBuilder {
                         entity.push(&objectives_body()?);
                     }
                 },
+                WELCOME_COMPONENT => {
+                    entity.push_raw(wire, WelcomeData::builtin().body()?);
+                }
                 protocol::CHAOS_FACTOR_COMPONENT
                     if profile.chaos_factor != super::ChaosFactorShown::default() =>
                 {
@@ -4077,10 +4081,10 @@ mod tests {
     /// The components the others' view of a built player holds less of than its own entity, in
     /// the entity's order. First the private containers trvd fills (the twelve but the
     /// auction's), the quick slots, the crafting skills and the cornerstone slots. Then the
-    /// class progression, the objectives, the collections, the flask's emblems and the health.
-    const OWNER_ONLY: [u64; 19] = [
+    /// class progression, the objectives, the collections, the flask's emblems, the health and the welcome tiles.
+    const OWNER_ONLY: [u64; 20] = [
         0x192, 0x120, 0x5e, 0x7a, 0x96, 0x14, 0x23a, 0xf2, 0xf4, 0xf6, 0xf8, 0x390, 0x82e, 0x2aa,
-        0x1bc, 0x150, 0x22e, 0x2d8, 0x02,
+        0x1bc, 0x150, 0x22e, 0x2d8, 0x02, 0x354,
     ];
 
     /// [`OWNER_ONLY`] for a builder without collectables, whose 0x1BC stays at the defaults.
