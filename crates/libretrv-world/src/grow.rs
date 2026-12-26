@@ -9,7 +9,6 @@ use std::time::Instant;
 use libretrv_content::tables::PlacementMaterial;
 use libretrv_store::{WorldId, WorldKind};
 
-use crate::adventure::sky::AIR_CURRENT;
 use crate::block::{Block, BlockCatalog};
 use crate::block_kinds::{self, CellClass};
 use crate::columns::{NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT, column_origin};
@@ -183,10 +182,7 @@ impl Instance {
                 let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
                 let above = self.cell_at(above, open).map_or(AIR, |cell| cell.kind);
                 let (due, rate) = match cell.kind {
-                    GRASS => (
-                        block_kinds::collides(above) && above != AIR_CURRENT,
-                        tuning.to_dirt,
-                    ),
+                    GRASS => (block_kinds::collides(above), tuning.to_dirt),
                     _ => (above == AIR, tuning.to_grass),
                 };
                 let into = turned(cell.kind, block_kinds::variant(cell.data));

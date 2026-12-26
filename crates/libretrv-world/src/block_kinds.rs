@@ -366,11 +366,11 @@ pub fn max_health(kind: u16, variant: u32) -> u32 {
 /// The kinds whose blocks stop a moving player: a cell whose type's flags (slot +0x20) hold a bit
 /// of 0x40E (`FUN_1408b9c60`), as each type registers in `FUN_14056eca0` (`FUN_1405586b0`; base
 /// flags `FUN_140557ff0`, `FUN_140586780`).
-const COLLIDING: [u16; 80] = [
+const COLLIDING: [u16; 79] = [
     1, 2, 3, 4, 6, 7, 10, 11, 12, 15, 16, 17, 18, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 35,
     36, 37, 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, 60, 61, 66, 72, 75, 76, 77, 78, 79, 82, 85, 89,
     90, 91, 92, 93, 94, 97, 100, 101, 102, 103, 104, 108, 109, 120, 121, 122, 151, 152, 153, 154,
-    155, 156, 157, 158, 159, 161, 172, 175, 176, 177, 178,
+    155, 156, 157, 158, 161, 172, 175, 176, 177, 178,
 ];
 
 /// Whether a block of `kind` stops a player moving into its cell, as the client's collision
@@ -510,8 +510,8 @@ mod tests {
             assert!(collides(kind), "{kind}");
         }
         // Air, water and lava, grass tufts and flowers, the prefab decoration, the prefabs without
-        // collision and intangible, and a kind the client does not register.
-        for kind in [0, 19, 65, 8, 9, 34, 106, 59, 105, 107, 162, 200] {
+        // collision and intangible, the air current and a kind the client does not register.
+        for kind in [0, 19, 65, 8, 9, 34, 106, 59, 105, 107, 159, 162, 200] {
             assert!(!collides(kind), "{kind}");
         }
         // A converter's air over dirt is supported above the world's floor only.
