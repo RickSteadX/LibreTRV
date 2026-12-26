@@ -699,6 +699,40 @@ fn cyclic_objective_returns_yearly() {
     assert_eq!(adventurer.cycles.get(CYCLIC), Some(&2027));
 }
 
+/// Qubesly 01 standing as a placed object, as the archive's hub has him, spawns with no
+/// interaction requirement. Another NPC keeps its prefab's.
+#[test]
+fn placed_stand_in_has_no_requirement() {
+    use libretrv_content::tables::INTERACTION_REQUIREMENT_COMPONENT;
+    use libretrv_entity::{UpdateView, Val};
+    const OTHER: &str = "npc/hub/qubesly_scriptable_02";
+    let objects = [([-3, 8, 0], QUBESLY), ([3, 8, 2], OTHER)];
+    let grounds = AdventureGrounds {
+        shrines: Some(Arc::new(super::adventures::shrine_pads_of(&objects))),
+        ..AdventureGrounds::blank()
+    };
+    let content = Arc::new(content());
+    let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let novice = libretrv_world::worlds::ZoneLevel::NOVICE;
+    let hosted = (f.host).create_tier_world(&mut f.store, admin, novice, Some(42));
+    f.hub = hosted.unwrap().world.id;
+    let alice = f.account("Alice");
+    let (mut to_alice, mut sent) = f.join(1, alice, 41);
+    sent.extend(drain(&mut to_alice));
+    let requirement = |prefab: &str| {
+        let mut spawns = (sent.iter()).filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok());
+        let spawn = spawns.find(|spawn| spawn.asset_path.as_deref() == Some(prefab));
+        let spawn = spawn.expect(prefab);
+        let update = UpdateView::parse_lenient(&spawn.entity).unwrap();
+        let held = update.component(INTERACTION_REQUIREMENT_COMPONENT);
+        held.map(|held| (held.get(0, 0), held.get(0, 1)))
+    };
+    let none = || Some(Val::List(Vec::new()));
+    assert_eq!(requirement(QUBESLY), Some((none(), none())));
+    assert_eq!(requirement(OTHER), None);
+}
+
 /// A stand-in (data/golden_thread.yaml `stand_ins`). Qubesly 01, hidden by his own gate once the
 /// thread is past him, is shown to a player holding step 17. His talk completes it, the talk
 /// with Qubesly 04 it asks. Once it is done he is hidden again.

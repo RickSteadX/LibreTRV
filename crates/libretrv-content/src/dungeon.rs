@@ -55,10 +55,11 @@ pub const TRAP_KINDS: std::ops::RangeInclusive<u16> = 150..=158;
 
 /// The anchor kinds a piece leaves out, cell and record together. They are the game-object block
 /// (5) and the chest (61), whose records name stations and NPCs. They also include the sign (7),
-/// kind 76 and the switchable portal (77), whose records hold two sections, and the LED (94). Until
+/// kind 76, the switchable portal (77), whose records hold two sections, the LED (94) and the
+/// matchmaker (177), whose record names the hub's Delve Gateway. Until
 /// a capture shows them drawn, the unnamed kinds 66, 72 and 82 are left out too. They collide, and
 /// a cell the client drew nothing for would be an invisible wall.
-pub const LEFT_OUT_ANCHORS: [u16; 9] = [5, 7, 61, 66, 72, 76, 77, 82, 94];
+pub const LEFT_OUT_ANCHORS: [u16; 10] = [5, 7, 61, 66, 72, 76, 77, 82, 94, MATCHMAKER];
 
 /// The anchor kind whose object spawns in the cell above it.
 pub const STANDING_ANCHOR: u16 = 76;
@@ -66,6 +67,9 @@ pub const STANDING_ANCHOR: u16 = 76;
 /// The switchable portal (the exe's block 77, `$Block_Portal_Switchable_name`): the Shadow
 /// Tower's stations and next portals.
 pub const SWITCHABLE_PORTAL: u16 = 77;
+
+/// The matchmaker (the exe's block 177): the hub kits' public Delve Gateway.
+pub const MATCHMAKER: u16 = 177;
 
 /// What a kit's reading may take, each well above the kits seen (largest piece
 /// 127 * 182 * 126, at most a few hundred piece sections a kit).

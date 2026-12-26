@@ -161,6 +161,16 @@ placed:
           - {item: item/key/adventurine, price: item/currency/adventurine_01, cost: 500}
           - {item: item/bomb, count: 99, price: item/currency/adventurine_01, cost: 500}
           - {item: item/lootbox/adventure_lunchbox, price: item/currency/adventurine_01, cost: 250}
+  - prefab: npc/hub/merchant_gearcrafting
+    reason: "The hub's gearcrafting merchant where no entry holds his catalogs (world.hub: archive): his keys alone, at
+      their NPC_STORE_GEARCRAFTING prices. What he sells for Flux is only in the entries. An entry's catalogs come
+      first. The single key's own key is the entry's, the other's is chosen here"
+    catalogs:
+      - offers:
+          - {item: item/key/gearcrafting, cost: 4000, currency: NPC_ITEM_CRAFTING_GEARCRAFTING_KEY_POINTS, currency_kind: 2, key: gearcrafting_key_weekly, reset: weekly, limit: 10}
+          - {item: item/key/gearcrafting, cost: 400, currency: NPC_ITEM_CRAFTING_GEARCRAFTING_KEY_CREDITS, currency_kind: 1}
+          - {item: item/key/gearcrafting, count: 10, cost: 36000, currency: NPC_ITEM_CRAFTING_GEARCRAFTING_KEY_10_POINTS, currency_kind: 2, key: gearcrafting_key_10_weekly, reset: weekly, limit: 1}
+          - {item: item/key/gearcrafting, count: 10, cost: 3600, currency: NPC_ITEM_CRAFTING_GEARCRAFTING_KEY_10_CREDITS, currency_kind: 1}
   - prefab: npc/noncombat/merchant_pentapod_catastrophe
     reason: "Fiona Catastra, the outposts' catastrophe pentapod, for bones (hidden by its prefab's requirement; the
       hub-world golden's copy left the two keyed offers' f11 empty and the weekly key out of the limits)"

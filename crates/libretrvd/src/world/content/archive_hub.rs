@@ -51,8 +51,8 @@ const FIXED: &str = "{fixed}";
 const FIXED_LAYER: &str = "biome/gen/fixedhub_";
 
 /// What the archive hub lacks besides its services' `off`, for want of a captured entry's spawns:
-/// the stores whose catalogs they carry (data/merchants.yaml `served`) and the club portals they
-/// are (`crate::world::host::club_hq`).
+/// the stores whose catalogs they carry (data/merchants.yaml `served`, but those with a `placed`
+/// row too) and the club portals they are (`crate::world::host::club_hq`).
 pub const SPAWNS_OFF: [&str; 2] = [
     "the stores of data/merchants.yaml's served rows",
     "the club portals' picks",
