@@ -103,6 +103,10 @@ fn merchant_sells_up_to_limit() {
             .world_interaction(&mut f.store, session, subject, counter);
     };
     let answer = |own, ok| protocol::purchase_completed(own, 0, ok);
+    let refused = |own, why| {
+        let key = format!("$NPC_Store_Cannot_Purchase_{why}");
+        [answer(own, false), super::super::trade::notice(&key)]
+    };
     // The one frame of a purchase: its answer first, and 0xA6 f15 last.
     let bought = |reader: &mut OutboxReader| {
         let frames = drain_frames(reader);
@@ -121,7 +125,7 @@ fn merchant_sells_up_to_limit() {
 
     // Before its store is open a purchase is refused; the Celestial's interaction stands.
     buy(&mut f, alice_s);
-    assert_eq!(drain(&mut to_alice), [answer(41, false)]);
+    assert_eq!(drain(&mut to_alice), refused(41, "Default"));
     interact(&mut f, alice_s, celestial, 7);
     assert!(drain(&mut to_alice).is_empty());
     // Two purchases take 1,100 echoes each and give a sphere each, the count shown in f15.
@@ -133,7 +137,7 @@ fn merchant_sells_up_to_limit() {
     assert_eq!(held(&f, alice_s), (100, 2));
     // The third is past the limit: refused alone, nothing changed.
     buy(&mut f, alice_s);
-    assert_eq!(drain(&mut to_alice), [answer(41, false)]);
+    assert_eq!(drain(&mut to_alice), refused(41, "Maximum"));
     assert_eq!(held(&f, alice_s), (100, 2));
 
     // Bob's store closes at NotifyFinished; opened again it sells him one, and a second he
@@ -144,14 +148,14 @@ fn merchant_sells_up_to_limit() {
     interact(&mut f, bob_s, celestial, 3);
     f.host.close_merchant(bob_s);
     buy(&mut f, bob_s);
-    assert_eq!(drain(&mut to_bob), [answer(42, false)]);
+    assert_eq!(drain(&mut to_bob), refused(42, "Default"));
     interact(&mut f, bob_s, celestial, 4);
     buy(&mut f, bob_s);
     let frames = drain_frames(&mut to_bob);
     assert_eq!(frames[0].first(), Some(&answer(42, true)));
     assert_eq!(held(&f, bob_s), (0, 1));
     buy(&mut f, bob_s);
-    assert_eq!(drain(&mut to_bob), [answer(42, false)]);
+    assert_eq!(drain(&mut to_bob), refused(42, "Default"));
     assert_eq!(held(&f, bob_s), (0, 1));
 
     // Another holder of 0x218 is not served: its interaction is cancelled.
@@ -167,7 +171,7 @@ fn merchant_sells_up_to_limit() {
     assert_eq!(entry_counts(&mut f), shown(2));
     interact(&mut f, alice_s, celestial, 10);
     buy(&mut f, alice_s);
-    assert_eq!(drain(&mut to_alice), [answer(41, false)]);
+    assert_eq!(drain(&mut to_alice), refused(41, "Maximum"));
 }
 
 /// Murkwater Mark's and Freshwater Fran's offers (data/merchants.yaml). A daily one (f10 1) whose

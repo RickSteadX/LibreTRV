@@ -210,10 +210,10 @@ pub fn crafting_complete() -> RawMessage {
     .to_raw()
 }
 
-/// `OnConsumed (i64 0, uint 0)` on the collectable component of `item`, a recipe item in
-/// `container` whose recipes the player learnt ([`item_rpc_reply`], in the dragon souls' form,
-/// Seen). Both values' meanings are unknown. The second 0 shows the client's collection prompt
-/// (`FUN_140237640`).
+/// `OnConsumed (i64 own, uint 0)` on the collectable component of `item`, a recipe item or another
+/// collectable in `container` that the player learnt ([`item_rpc_reply`], in the dragon souls'
+/// form, Seen). The client plays its sound and particle on the entity of the first value, none
+/// for 0, and shows its collection prompt unless the second is set (`FUN_140237470`).
 #[must_use]
 pub fn recipe_learnt(own: u64, container: u32, item: i64) -> RawMessage {
     item_rpc_reply(
@@ -222,7 +222,7 @@ pub fn recipe_learnt(own: u64, container: u32, item: i64) -> RawMessage {
         item,
         net_event::ON_CONSUMED,
         net_event::COLLECTABLE_COMPONENT_ID.into(),
-        &[Param::Int64(0), Param::Uint(0)],
+        &[Param::Int64(own.cast_signed()), Param::Uint(0)],
     )
 }
 

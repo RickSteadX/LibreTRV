@@ -9,7 +9,7 @@ use libretrv_content::tables::{Material, Param, RecipeItem, Requirement};
 use libretrv_entity::{Delta, Obj, ObjectBuilder, POLYMORPHIC, UpdateBuilder, Val};
 use libretrv_store::Store;
 use libretrv_world::npcs::WANDERER;
-use libretrv_world::{EntityId, ItemStack, ObjectView, SessionId};
+use libretrv_world::{EntityId, GrantError, InventoryRefusal, ItemStack, ObjectView, SessionId};
 use serde::Deserialize;
 use tracing::{debug, info, trace, warn};
 
@@ -645,8 +645,22 @@ enum Refusal {
     /// The item would take the player past its carry limit
     /// (`libretrv_world::item_limits`).
     OverLimit,
-    /// The price not held, the item unknown or no room for it.
+    /// The price not held or the item unknown.
     Items,
+    /// No room for the item.
+    NoRoom,
+}
+
+impl Refusal {
+    /// The client's own text for it, which its window shows for what it checks itself
+    /// (`FUN_140355fa0`), as a line of its chat.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Limit | Self::OverLimit => "$NPC_Store_Cannot_Purchase_Maximum",
+            Self::NoRoom => super::trade::NO_ROOM_KEY,
+            _ => "$NPC_Store_Cannot_Purchase_Default",
+        }
+    }
 }
 
 impl WorldHost {
@@ -831,7 +845,8 @@ impl WorldHost {
             debug!(?refusal, catalog, offer = at, "a purchase refused");
             host.count_refused(&refusal);
             let refused = protocol::purchase_completed(own, at, false);
-            host.deliver_frame(session, vec![refused], Delivery::Reliable);
+            let told = super::trade::notice(refusal.key());
+            host.deliver_frame(session, vec![refused, told], Delivery::Reliable);
         };
         let offer = match self.offer(session, catalog, at) {
             Ok(offer) => offer,
@@ -888,7 +903,13 @@ impl WorldHost {
             Ok((held, ())) => held,
             Err(error) => {
                 debug!(%error, catalog, offer = at, "a purchase's items did not go");
-                return refuse(self, Refusal::Items);
+                let full = matches!(error, GrantError::Refused(InventoryRefusal::NoRoom));
+                let refusal = if full {
+                    Refusal::NoRoom
+                } else {
+                    Refusal::Items
+                };
+                return refuse(self, refusal);
             }
         };
         if let Some(member) = self.members.get_mut(&session) {

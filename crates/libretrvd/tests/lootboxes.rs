@@ -996,7 +996,7 @@ async fn recipe_stash_teaches_missing() {
     };
     let named = [NetParam::text("recipe_zq_b"), NetParam::Int(1)];
     assert_eq!(picked, &answer("SetRandomCollectableName", &named));
-    let learnt = [NetParam::Int64(0), NetParam::Uint(0)];
+    let learnt = [NetParam::Int64(own.cast_signed()), NetParam::Uint(0)];
     assert_eq!(consumed, &answer("OnConsumed", &learnt));
     let update = UpdateView::parse(run).unwrap();
     let bag = update

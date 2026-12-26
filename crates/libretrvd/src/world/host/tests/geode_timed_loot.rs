@@ -308,6 +308,13 @@ fn egg_hatches_over_logout() {
         .filter(|c| held(&f, c) == 1)
         .collect();
     assert_eq!(hatched.len(), 1, "{hatched:?}");
+    let opened = &told(&shown, "OnLootOpened", INCUBATOR_COMPONENT)[0];
+    let gave = [
+        Param::Int(0),
+        Param::text(hatched[0].as_str()),
+        Param::Int(1),
+    ];
+    assert_eq!(opened[1..], gave, "the window's slot, item and count");
     f.host.think(&mut f.store, Instant::now());
     let collected = &f.host.members[&session].collected;
     assert!(collected.holds(collection_type::GEODE_COMPANION, &hatched[0]));

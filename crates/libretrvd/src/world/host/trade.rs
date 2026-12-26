@@ -514,10 +514,7 @@ fn post_update(post: EntityId, delta: &Delta) -> RawMessage {
     protocol::entity_update(post.0, &[run.bytes()])
 }
 
-/// What a player whose offer a full bag kept in its Escrow sees at a refused post use. It's
-/// `WORLD_LOC_NOTIFICATION {1: "$TradingPost_InsufficientSpace", 3: -65536}`, "You do not have
-/// enough room in your inventory to receive these items." The key is the client's own accept
-/// check's. Its use for trades and the crafting notice's form are guesses.
+/// What a trade-blocked player sees at a trade: `TradeLimitChanged` with the block.
 pub(crate) fn trade_blocked_notice(own: EntityId) -> RawMessage {
     let params = [
         Param::Int(TRADE_BLOCKED_KIND),
@@ -538,10 +535,22 @@ pub(crate) const TRADE_BLOCKED_KIND: i64 = 1;
 /// The error number its `{0}` shows.
 pub(crate) const TRADE_BLOCKED_CODE: i64 = 1;
 
+/// What a player whose offer a full bag kept in its Escrow sees at a refused post use. It's
+/// `WORLD_LOC_NOTIFICATION {1: "$TradingPost_InsufficientSpace", 3: -65536}`, "You do not have
+/// enough room in your inventory to receive these items." The key is the client's own accept
+/// check's. Its use for trades and the crafting notice's form are guesses.
 fn no_room_notice() -> RawMessage {
+    notice(NO_ROOM_KEY)
+}
+
+/// The client's text for items its player has no room for.
+pub(super) const NO_ROOM_KEY: &str = "$TradingPost_InsufficientSpace";
+
+/// The client's text `key` as a line of its chat ([`no_room_notice`]).
+pub(super) fn notice(key: &str) -> RawMessage {
     use libretrv_codec::Message;
     libretrv_codec::generated::exe_103_457::WorldLocNotification {
-        key: "$TradingPost_InsufficientSpace".to_owned(),
+        key: key.to_owned(),
         unknown_3: Some(-65_536),
         ..Default::default()
     }

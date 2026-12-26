@@ -425,6 +425,7 @@ refusals:
   merchants::Refusal::Lacks: admission
   merchants::Refusal::NotDone: admission
   merchants::Refusal::OverLimit: ownership
+  merchants::Refusal::NoRoom: ownership
   # An adventure's accept the client's own rules refuse first (libretrv_world::adventures): done
   # today, an active limit, already held, the day's cap. One of no definition or that its giver
   # doesn't offer. A give-up of one not held, or a record the store couldn't read, a give-up of a

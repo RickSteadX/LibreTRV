@@ -206,8 +206,17 @@ pub(crate) fn generate_loot(
     keep(world, session, after);
     let (index, _) = component(station);
     let mut frame: Vec<RawMessage> = own_update(world, session, station).into_iter().collect();
-    if let Some(entity) = world.members.get(&session).map(|member| member.entity.0) {
-        frame.push(net_event_message(entity, LOOT_OPENED, &[], index));
+    if let Some(entity) = world.members.get(&session).map(|member| member.entity.0)
+        && let Some(reward) = stacks.first()
+    {
+        // The window shows what its slot gave (`FUN_1407ac2b0`, `FUN_1401a1760`), the flag unread.
+        let params = [
+            Param::Uint(1),
+            Param::Int(slot),
+            Param::text(reward.prefab.as_str()),
+            Param::Int(i64::from(reward.count)),
+        ];
+        frame.push(net_event_message(entity, LOOT_OPENED, &params, index));
     }
     send(world, session, change.events, frame);
     Route::Handled(())
