@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use libretrv_content::tables::{
-    Grant, Material, Modifier, Param, ProgressionSystem, ProgressionSystems, RecipeItem,
+    Grant, Material, Modifier, Node, Param, ProgressionSystem, ProgressionSystems, RecipeItem,
     Requirement, reset_mode,
 };
 use serde::{Deserialize, Serialize};
@@ -267,16 +267,20 @@ impl Status {
         shown
     }
 
-    /// The nodes of `system` open to it.
+    /// The nodes of `system` open to it: its roots, those it unlocked, those with no requirement
+    /// (whatever their cost, `FUN_140818540`), and the free ones that open themselves once their
+    /// requirement passes.
     #[must_use]
     pub fn open<'s>(
         &self,
         system: &'s ProgressionSystem,
         holder: &dyn Holder,
     ) -> BTreeSet<&'s str> {
-        let nodes = system.nodes.keys().map(String::as_str);
-        let given = |id: &&str| system.is_root(id) || self.unlocked.iter().any(|u| u == id);
-        let mut open: BTreeSet<&str> = nodes.filter(given).collect();
+        let given = |(id, node): &(&'s String, &Node)| {
+            node.requirement.is_none() || system.is_root(id) || self.unlocked.contains(*id)
+        };
+        let nodes = system.nodes.iter().filter(given);
+        let mut open: BTreeSet<&str> = nodes.map(|(id, _)| id.as_str()).collect();
         loop {
             let free = system.nodes.iter().filter(|(id, node)| {
                 !open.contains(id.as_str())

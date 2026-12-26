@@ -191,6 +191,19 @@ fn chart_unlocks_upgrades_refunds() {
 /// The exe's gate of a refund (`FUN_1405e3430` through `FUN_1405e35f0`): a status that holds
 /// an upgrade, the system's reset mode 0 and the reset cost held. The roots alone pass and pay
 /// the cost; a system of another mode refuses it whatever is held.
+/// A node with a cost and no requirement is open, as the client has it, so its upgrade goes
+/// through without an unlock (the runecrafting nodes).
+#[test]
+fn node_without_requirement_is_open() {
+    let mut chart = chart();
+    let node = chart.nodes.get_mut("r.b").unwrap();
+    node.requirement = None;
+    let (status, rich) = (Status::new(&chart), bag(20, 10));
+    assert_eq!(status.open(&chart, &rich), ["r", "r.b"].into());
+    let lit = status.upgrade(&chart, "r.b", &rich).unwrap();
+    assert_eq!(lit.take, cost(SPHERE, 1));
+}
+
 #[test]
 fn a_refund_follows_the_exe_gate() {
     let chart = chart();
